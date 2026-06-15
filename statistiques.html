@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>APCF Gestion+ — Statistiques</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+  import { getFirestore, collection, getDocs } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+  // 🔑 REMPLACE CES VALEURS PAR TES CLÉS FIREBASE
+  const firebaseConfig = {
+    apiKey: "AIzaSyCvPl-j3UE00QghY-68X52LGLS-CAkLHoE",
+    authDomain: "comptabilite-616ad.firebaseapp.com",
+    projectId: "comptabilite-616ad",
+    storageBucket: "comptabilite-616ad.firebasestorage.app",
+    messagingSenderId: "188026509827",
+    appId: "1:188026509827:web:4eccb5a772acb094c64c36"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const db  = getFirestore(app);
+
+  const MOIS_FR  = ["Jan","Fév","Mar","Avr","Mai","Juin","Juil","Août","Sep","Oct","Nov","Déc"];
+  const MOIS_LONG= ["Janvier","Février","Mars","Avril","Mai","Juin","Juillet","Août","Septembre","Octobre","Novembre","Décembre"];
+  const COLORS   = ["#2563eb","#16a34a","#ea580c","#dc2626","#7c3aed","#0891b2","#d97706","#db2777","#059669","#4f46e5"];
+
+  let allMembers     = [];
+  let allCotisations = [];
+  let allPaiements   = [];
+  let charts         = {};
+  let currentAnnee   = new Date().getFullYear();
+
+  // ══════════════════════════════════════
+  // CHARGEMENT
+  // ══════════════════════════════════════
+  async function loadAll() {
+    showLoader(true);
+    try {
+      const [mSnap, cSnap, pSnap] = await Promise.all([
+        getDocs(collection(db,"membres")),
+        getDocs(collection(db,"cotisations")),
+        getDocs(collection(db,"paiements"))
+      ]);
+      allMembers     = mSnap.docs.map(d=>({id:d.id,...d.data()}));
+      allCotisations = cSnap.docs.map(d=>({id:d.id,...d.data()}));
+      allPaiements   = pSnap.docs.map(d=>({id:d.id,...d.data()}));
+    } catch(e) { console.error(e); }
+
+    populateAnnee();
+    renderKPIs();
+    buildCharts();
+    showLoader(false);
+  }
+
+  function populateAnnee() {
+    const years = [...new Set([
+      ...allCotisations.map(c=>c.annee),
+      ...allPaiements.map(p=>p.annee)
+    ].filter(Boolean))].sort((a,b)=>b-a);
+    if (!years.includes(currentAnnee)) years.unshift(currentAnnee);
+    const sel = document.getElementById("anneeSelect");
+    sel.innerHTML = years.map(y=>`<option value="${y}" ${y===currentAnnee?"selected":""}>${y}</option>`).join("");
+    sel.addEventListener("change", e => { currentAnnee=+e.target.value; refreshCharts(); });
+  }
+
+  // ══════════════════════════════════════
+  // KPIs
+  // ══════════════════════════════════════
+  function renderKPIs() {
+    const totalM   = allMembers.length;
+    const actifs   = allMembers.filter(m=>m.statut==="Actif").length;
+    const ajour    = allMembers.filter(m=>m.statutCotisation==="À jour").length;
+    const retard   = allMembers.filter(m=>m.statutCotisation==="En retard").length;
+    const nonPaye  = allMembers.filter(m=>m.statutCotisation==="Non payé").length;
+    const totalColl= allPaiements.filter(p=>p.statut==="Confirmé").reduce((s,p)=>s+(Number(p.montant)||0),0);
+    const annuels  = allPaiements.filter(p=>p.statut==="Confirmé"&&p.annee===currentAnnee).reduce((s,p)=>s+(Number(p.montant)||0),0);
+    const tauxCotis= totalM ? Math.round(ajour/totalM*100) : 0;
+
+    set("kpiTotal",   totalM);
+    set("kpiActifs",  actifs);
+    set("kpiAjour",   ajour);
+    set("kpiRetard",  retard);
+    set("kpiNonPaye", nonPaye);
+    set("kpiCollecte", totalColl.toLocaleString("fr-FR")+" FCFA");
+    set("kpiAnnuel",   annuels.toLocaleString("fr-FR")+" FCFA");
+    set("kpiTaux",     tauxCotis+"%");
+    document.getElementById("kpiTauxBar").style.width = tauxCotis+"%";
+  }
+
+  function set(id, val) { const el=document.getElementById(id); if(el) el.textContent=val; }
+
+  // ══════════════════════════════════════
+  // GRAPHIQUES
+  // ══════════════════════════════════════
+  function buildCharts() {
+    chartCotisationsStatut();
+    chartCollectesMensuelles();
+    chartMembresCategorie();
+    chartEvolutionMembres();
+    chartModesPaiement();
+    chartTauxRecouvrement();
+  }
+
+  function refreshCharts() {
+    renderKPIs();
+    Object.values(charts).forEach(c => c.destroy());
+    charts = {};
+    buildCharts();
+  }
+
+  // ── 1. Donut : statut cotisations ──
+  function chartCotisationsStatut() {
+    const ajour   = allMembers.filter(m=>m.statutCotisation==="À jour").length;
+    const retard  = allMembers.filter(m=>m.statutCotisation==="En retard").length;
+    const nonPaye = allMembers.filter(m=>m.statutCotisation==="Non payé").length;
+    charts.statut = new Chart(document.getElementById("chartStatut"), {
+      type:"doughnut",
+      data:{ labels:["À jour","En retard","Non payé"], datasets:[{data:[ajour,retard,nonPaye], backgroundColor:["#16a34a","#d97706","#dc2626"], borderWidth:3, borderColor:"#fff", hoverOffset:8 }] },
+      options:{ responsive:true, maintainAspectRatio:false, plugins:{ legend:{ position:"bottom", labels:{ font:{size:12,family:"Inter"}, padding:16 }}, tooltip:{ callbacks:{ label: ctx => ` ${ctx.label}: ${ctx.parsed} membres (${Math.round(ctx.parsed/(ajour+retard+nonPaye||1)*100)}%)` }}}},
+    });
+  }
+
+  // ── 2. Barres : collectes mensuelles ──
+  function chartCollectesMensuelles() {
+    const data = Array(12).fill(0);
+    allPaiements.filter(p=>p.statut==="Confirmé"&&p.annee===currentAnnee).forEach(p=>{
+      if(p.mois>=1&&p.mois<=12) data[p.mois-1]+=(Number(p.montant)||0);
+    });
+    charts.collectes = new Chart(document.getElementById("chartCollectes"), {
+      type:"bar",
+      data:{ labels:MOIS_FR, datasets:[{ label:"Montant collecté (FCFA)", data, backgroundColor:"#2563eb", borderRadius:6, borderSkipped:false }] },
+      options:{ responsive:true, maintainAspectRatio:false, plugins:{ legend:{display:false}, tooltip:{ callbacks:{ label: ctx => ` ${ctx.parsed.y.toLocaleString("fr-FR")} FCFA` }}},
+        scales:{ x:{ grid:{display:false}, ticks:{font:{size:11,family:"Inter"}} }, y:{ grid:{color:"#f1f5f9"}, ticks:{ font:{size:11,family:"Inter"}, callback: v => v.toLocaleString("fr-FR") }}}}
+    });
+  }
+
+  // ── 3. Donut : membres par catégorie ──
+  function chartMembresCategorie() {
+    const cats  = {};
+    allMembers.forEach(m=>{ const c=m.categorie||"Non classé"; cats[c]=(cats[c]||0)+1; });
+    const labels= Object.keys(cats);
+    const vals  = Object.values(cats);
+    charts.categorie = new Chart(document.getElementById("chartCategorie"), {
+      type:"doughnut",
+      data:{ labels, datasets:[{ data:vals, backgroundColor:COLORS.slice(0,labels.length), borderWidth:3, borderColor:"#fff", hoverOffset:8 }] },
+      options:{ responsive:true, maintainAspectRatio:false, plugins:{ legend:{ position:"bottom", labels:{ font:{size:11,family:"Inter"}, padding:12 }}, tooltip:{ callbacks:{ label: ctx => ` ${ctx.label}: ${ctx.parsed} membres` }}}}
+    });
+  }
+
+  // ── 4. Ligne : évolution inscriptions ──
+  function chartEvolutionMembres() {
+    // Regrouper par mois d'inscription
+    const data = Array(12).fill(0);
+    allMembers.forEach(m=>{
+      if (m.dateInscription) {
+        const parts = m.dateInscription.split(/[-\/]/);
+        let mois;
+        // Format DD/MM/YYYY ou YYYY-MM-DD
+        if (parts[0].length===4) mois = parseInt(parts[1]);
+        else mois = parseInt(parts[1]);
+        if (mois>=1&&mois<=12) data[mois-1]++;
+      }
+    });
+    // Cumulatif
+    const cumul = data.reduce((acc,v,i)=>{ acc.push((acc[i-1]||0)+v); return acc; },[]);
+    charts.evolution = new Chart(document.getElementById("chartEvolution"), {
+      type:"line",
+      data:{ labels:MOIS_FR, datasets:[
+        { label:"Nouvelles inscriptions", data, borderColor:"#2563eb", backgroundColor:"rgba(37,99,235,0.1)", fill:true, tension:0.4, pointRadius:4, pointHoverRadius:6 },
+        { label:"Total cumulé", data:cumul, borderColor:"#16a34a", backgroundColor:"rgba(22,163,74,0.05)", fill:true, tension:0.4, pointRadius:4, pointHoverRadius:6, borderDash:[4,4] }
+      ]},
+      options:{ responsive:true, maintainAspectRatio:false, plugins:{ legend:{ position:"bottom", labels:{ font:{size:11,family:"Inter"}, padding:14 }}},
+        scales:{ x:{ grid:{display:false}, ticks:{font:{size:11,family:"Inter"}} }, y:{ grid:{color:"#f1f5f9"}, ticks:{font:{size:11,family:"Inter"}}, beginAtZero:true }}}
+    });
+  }
+
+  // ── 5. Donut : modes de paiement ──
+  function chartModesPaiement() {
+    const modes = {};
+    allPaiements.filter(p=>p.statut==="Confirmé"&&p.annee===currentAnnee).forEach(p=>{
+      const m=p.modePaiement||"Autre"; modes[m]=(modes[m]||0)+(Number(p.montant)||0);
+    });
+    const labels= Object.keys(modes);
+    const vals  = Object.values(modes);
+    if (!labels.length) { labels.push("Aucun"); vals.push(1); }
+    charts.modes = new Chart(document.getElementById("chartModes"), {
+      type:"pie",
+      data:{ labels, datasets:[{ data:vals, backgroundColor:["#f97316","#3b82f6","#0891b2","#7c3aed","#16a34a","#94a3b8"], borderWidth:3, borderColor:"#fff", hoverOffset:8 }] },
+      options:{ responsive:true, maintainAspectRatio:false, plugins:{ legend:{ position:"bottom", labels:{ font:{size:11,family:"Inter"}, padding:12 }}, tooltip:{ callbacks:{ label: ctx => ` ${ctx.label}: ${Number(ctx.parsed).toLocaleString("fr-FR")} FCFA` }}}}
+    });
+  }
+
+  // ── 6. Barres horizontales : taux recouvrement par mois ──
+  function chartTauxRecouvrement() {
+    const taux = MOIS_FR.map((_,i) => {
+      const mois  = i+1;
+      const total = allCotisations.filter(c=>c.mois===mois&&c.annee===currentAnnee).length;
+      const payes = allCotisations.filter(c=>c.mois===mois&&c.annee===currentAnnee&&c.statut==="Payé").length;
+      return total ? Math.round(payes/total*100) : 0;
+    });
+    charts.recouvrement = new Chart(document.getElementById("chartRecouvrement"), {
+      type:"bar",
+      data:{ labels:MOIS_FR, datasets:[{ label:"Taux de recouvrement (%)", data:taux, backgroundColor: taux.map(v=>v>=80?"#16a34a":v>=50?"#d97706":"#dc2626"), borderRadius:6, borderSkipped:false }] },
+      options:{ responsive:true, maintainAspectRatio:false, plugins:{ legend:{display:false}, tooltip:{ callbacks:{ label: ctx => ` ${ctx.parsed.y}%` }}},
+        scales:{ x:{ grid:{display:false}, ticks:{font:{size:11,family:"Inter"}} }, y:{ min:0, max:100, grid:{color:"#f1f5f9"}, ticks:{ font:{size:11,family:"Inter"}, callback: v => v+"%" }}}}
+    });
+  }
+
+  // ── Utilitaires ──
+  function showLoader(v){ document.getElementById("pageLoader").style.display=v?"flex":"none"; }
+
+  window.addEventListener("DOMContentLoaded", loadAll);
+</script>
+
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}
+:root{
+  --sidebar-bg:#0f1b2d; --sidebar-hover:#1a2d47;
+  --accent-blue:#2563eb; --accent-green:#16a34a; --accent-orange:#ea580c;
+  --bg:#f1f5f9; --surface:#fff; --border:#e2e8f0;
+  --text-primary:#0f172a; --text-secondary:#64748b; --text-muted:#94a3b8;
+}
+body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text-primary);display:flex;min-height:100vh;font-size:14px;}
+
+/* SIDEBAR */
+.sidebar{width:220px;min-width:220px;background:var(--sidebar-bg);display:flex;flex-direction:column;position:fixed;top:0;left:0;height:100vh;z-index:100;overflow-y:auto;}
+.sidebar-logo{padding:20px 18px 16px;display:flex;align-items:center;gap:10px;border-bottom:1px solid rgba(255,255,255,0.07);}
+.logo-icon{width:42px;height:42px;background:linear-gradient(135deg,#f59e0b,#ea580c);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;}
+.logo-text{color:#fff;}.logo-text strong{display:block;font-size:15px;font-weight:700;}.logo-text span{font-size:10px;color:#22c55e;font-weight:600;text-transform:uppercase;letter-spacing:1px;}
+.sidebar-subtitle{padding:10px 18px 14px;font-size:10px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.8px;}
+.nav-item{display:flex;align-items:center;gap:10px;padding:10px 18px;color:#94a3b8;text-decoration:none;font-size:13.5px;font-weight:500;cursor:pointer;transition:background 0.15s,color 0.15s;}
+.nav-item:hover{background:var(--sidebar-hover);color:#e2e8f0;}.nav-item.active{background:var(--accent-blue);color:#fff;}
+.nav-item svg{width:17px;height:17px;flex-shrink:0;}
+.sidebar-footer{margin-top:auto;border-top:1px solid rgba(255,255,255,0.07);}
+.year-selector{margin:12px 14px;background:rgba(255,255,255,0.07);border-radius:8px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;cursor:pointer;}
+.year-selector .label{font-size:10px;color:#64748b;text-transform:uppercase;}.year-selector .year{font-size:16px;font-weight:700;color:#fff;}
+.logout-btn{display:flex;align-items:center;gap:10px;padding:12px 18px 16px;color:#ef4444;font-size:13px;font-weight:500;cursor:pointer;}
+.logout-btn svg{width:16px;height:16px;}
+
+/* MAIN */
+.main{margin-left:220px;flex:1;display:flex;flex-direction:column;min-height:100vh;}
+.topbar{background:var(--surface);border-bottom:1px solid var(--border);padding:0 28px;height:58px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:50;}
+.topbar-left{display:flex;align-items:center;gap:12px;}.topbar-left button{background:none;border:none;cursor:pointer;color:var(--text-secondary);padding:4px;}
+.topbar-title{font-size:18px;font-weight:700;}.topbar-right{display:flex;align-items:center;gap:14px;}
+.notif-btn{position:relative;background:none;border:none;cursor:pointer;color:var(--text-secondary);padding:6px;}.notif-btn svg{width:22px;height:22px;}
+.notif-badge{position:absolute;top:2px;right:2px;background:#ef4444;color:#fff;font-size:9px;font-weight:700;width:16px;height:16px;border-radius:50%;display:flex;align-items:center;justify-content:center;}
+.user-chip{display:flex;align-items:center;gap:8px;cursor:pointer;padding:4px 10px 4px 4px;border-radius:24px;border:1px solid var(--border);background:#f8fafc;}
+.user-avatar-top{width:32px;height:32px;background:var(--accent-blue);border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:700;}
+.user-name{font-size:12px;font-weight:600;}.user-role{font-size:10px;color:var(--text-muted);}
+
+/* CONTENT */
+.content{padding:24px 28px;flex:1;display:flex;flex-direction:column;gap:22px;}
+
+/* TOOLBAR */
+.page-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;}
+.page-toolbar-title{font-size:15px;font-weight:700;}
+.annee-select{border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-size:13px;font-family:inherit;background:#f8fafc;color:var(--text-primary);cursor:pointer;outline:none;font-weight:600;}
+
+/* KPI GRID */
+.kpi-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;}
+.kpi-card{background:var(--surface);border-radius:12px;padding:16px 18px;box-shadow:0 1px 3px rgba(0,0,0,0.06);border-left:4px solid var(--kpi-color,#2563eb);}
+.kpi-label{font-size:11px;color:var(--text-secondary);font-weight:600;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:6px;}
+.kpi-value{font-size:24px;font-weight:800;color:var(--text-primary);line-height:1;}
+.kpi-value.sm{font-size:16px;}
+.kpi-sub{font-size:11px;color:var(--text-muted);margin-top:4px;}
+.kpi-bar-wrap{margin-top:8px;}
+.kpi-bar{height:5px;background:#e2e8f0;border-radius:99px;overflow:hidden;}
+.kpi-bar-fill{height:100%;background:var(--accent-green);border-radius:99px;transition:width 0.8s ease;}
+
+/* CHARTS GRID */
+.charts-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px;}
+.charts-grid.triple{grid-template-columns:1fr 1fr 1fr;}
+.chart-card{background:var(--surface);border-radius:14px;padding:20px;box-shadow:0 1px 3px rgba(0,0,0,0.06);}
+.chart-card.full{grid-column:1/-1;}
+.chart-title{font-size:13.5px;font-weight:700;color:var(--text-primary);margin-bottom:4px;}
+.chart-sub{font-size:11.5px;color:var(--text-muted);margin-bottom:16px;}
+.chart-wrap{position:relative;height:240px;}
+.chart-wrap.tall{height:280px;}
+.chart-wrap.short{height:200px;}
+
+/* LOADER */
+.page-loader{position:fixed;inset:0;background:rgba(255,255,255,0.85);z-index:300;display:none;align-items:center;justify-content:center;gap:10px;font-size:13px;color:var(--text-secondary);}
+.spinner{width:20px;height:20px;border:2px solid var(--border);border-top-color:var(--accent-blue);border-radius:50%;animation:spin 0.7s linear infinite;}
+@keyframes spin{to{transform:rotate(360deg);}}
+.page-footer{text-align:center;padding:14px;font-size:11.5px;color:var(--text-muted);border-top:1px solid var(--border);background:var(--surface);}
+</style>
+</head>
+<body>
+
+<div class="page-loader" id="pageLoader"><div class="spinner"></div> Chargement des statistiques…</div>
+
+<!-- SIDEBAR -->
+<aside class="sidebar">
+  <div class="sidebar-logo">
+    <div class="logo-icon">🏦</div>
+    <div class="logo-text"><strong>APCF</strong><span>Members Manager</span></div>
+  </div>
+  <div class="sidebar-subtitle">Système de gestion des membres</div>
+  <a class="nav-item" href="dashboard.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Tableau de bord</a>
+  <a class="nav-item" href="membres.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Membres</a>
+  <a class="nav-item" href="cotisations.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>Cotisations</a>
+  <a class="nav-item" href="paiements.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>Paiements</a>
+  <a class="nav-item" href="Catégories.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>Catégories</a>
+  <a class="nav-item active" href="statistiques.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>Statistiques</a>
+  <a class="nav-item" href="rapports.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>Rapports</a>
+  <a class="nav-item" href="parametres.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M4.93 4.93a10 10 0 0 0 0 14.14"/></svg>Paramètres</a>
+  <a class="nav-item" href="utilisateurs.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>Utilisateurs</a>
+  <div class="sidebar-footer">
+    <div class="year-selector">
+      <div><div class="label">Exercice en cours</div><div class="year">2026</div></div>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><polyline points="6 9 12 15 18 9"/></svg>
+    </div>
+    <div class="logout-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>Déconnexion</div>
+  </div>
+</aside>
+
+<!-- MAIN -->
+<div class="main">
+  <header class="topbar">
+    <div class="topbar-left">
+      <button><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg></button>
+      <span class="topbar-title">Statistiques</span>
+    </div>
+    <div class="topbar-right">
+      <button class="notif-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span class="notif-badge">3</span></button>
+      <div class="user-chip">
+        <div class="user-avatar-top">AA</div>
+        <div><div class="user-name">Admin APCF</div><div class="user-role">Administrateur</div></div>
+      </div>
+    </div>
+  </header>
+
+  <div class="content">
+
+    <!-- TOOLBAR -->
+    <div class="page-toolbar">
+      <div>
+        <div class="page-toolbar-title">Vue d'ensemble</div>
+        <div style="font-size:12px;color:var(--text-muted);margin-top:2px">Toutes les données de l'association APCF</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px">
+        <label style="font-size:13px;font-weight:500;color:var(--text-secondary)">Année :</label>
+        <select id="anneeSelect" class="annee-select"></select>
+      </div>
+    </div>
+
+    <!-- KPIs -->
+    <div class="kpi-grid">
+      <div class="kpi-card" style="--kpi-color:#2563eb">
+        <div class="kpi-label">Total membres</div>
+        <div class="kpi-value" id="kpiTotal">—</div>
+        <div class="kpi-sub">Membres enregistrés</div>
+      </div>
+      <div class="kpi-card" style="--kpi-color:#16a34a">
+        <div class="kpi-label">Membres actifs</div>
+        <div class="kpi-value" id="kpiActifs">—</div>
+        <div class="kpi-sub">Statut actif</div>
+      </div>
+      <div class="kpi-card" style="--kpi-color:#7c3aed">
+        <div class="kpi-label">Montant collecté (total)</div>
+        <div class="kpi-value sm" id="kpiCollecte">—</div>
+        <div class="kpi-sub">Paiements confirmés</div>
+      </div>
+      <div class="kpi-card" style="--kpi-color:#ea580c">
+        <div class="kpi-label">Collecte <span id="anneeLabel">cette année</span></div>
+        <div class="kpi-value sm" id="kpiAnnuel">—</div>
+        <div class="kpi-sub">Paiements confirmés</div>
+      </div>
+    </div>
+
+    <!-- KPIs cotisations -->
+    <div class="kpi-grid">
+      <div class="kpi-card" style="--kpi-color:#16a34a">
+        <div class="kpi-label">À jour</div>
+        <div class="kpi-value" id="kpiAjour">—</div>
+        <div class="kpi-sub">Cotisation à jour</div>
+      </div>
+      <div class="kpi-card" style="--kpi-color:#d97706">
+        <div class="kpi-label">En retard</div>
+        <div class="kpi-value" id="kpiRetard">—</div>
+        <div class="kpi-sub">Cotisation en retard</div>
+      </div>
+      <div class="kpi-card" style="--kpi-color:#dc2626">
+        <div class="kpi-label">Non payé</div>
+        <div class="kpi-value" id="kpiNonPaye">—</div>
+        <div class="kpi-sub">Aucun paiement</div>
+      </div>
+      <div class="kpi-card" style="--kpi-color:#0891b2">
+        <div class="kpi-label">Taux de paiement</div>
+        <div class="kpi-value" id="kpiTaux">—</div>
+        <div class="kpi-bar-wrap">
+          <div class="kpi-bar"><div class="kpi-bar-fill" id="kpiTauxBar" style="width:0%"></div></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- GRAPHIQUES LIGNE 1 : barres collectes + donut statut -->
+    <div class="charts-grid">
+      <div class="chart-card">
+        <div class="chart-title">💰 Collectes mensuelles</div>
+        <div class="chart-sub">Montants perçus mois par mois (paiements confirmés)</div>
+        <div class="chart-wrap tall"><canvas id="chartCollectes"></canvas></div>
+      </div>
+      <div class="chart-card">
+        <div class="chart-title">📊 Statut des cotisations</div>
+        <div class="chart-sub">Répartition actuelle des membres par statut de cotisation</div>
+        <div class="chart-wrap tall"><canvas id="chartStatut"></canvas></div>
+      </div>
+    </div>
+
+    <!-- GRAPHIQUES LIGNE 2 : évolution inscriptions (full) -->
+    <div class="charts-grid">
+      <div class="chart-card full">
+        <div class="chart-title">📈 Évolution des inscriptions</div>
+        <div class="chart-sub">Nouvelles inscriptions et total cumulé par mois</div>
+        <div class="chart-wrap"><canvas id="chartEvolution"></canvas></div>
+      </div>
+    </div>
+
+    <!-- GRAPHIQUES LIGNE 3 : catégories + modes paiement + taux recouvrement -->
+    <div class="charts-grid triple">
+      <div class="chart-card">
+        <div class="chart-title">🏷️ Membres par catégorie</div>
+        <div class="chart-sub">Répartition par catégorie</div>
+        <div class="chart-wrap"><canvas id="chartCategorie"></canvas></div>
+      </div>
+      <div class="chart-card">
+        <div class="chart-title">💳 Modes de paiement</div>
+        <div class="chart-sub">Montants par mode (année sélectionnée)</div>
+        <div class="chart-wrap"><canvas id="chartModes"></canvas></div>
+      </div>
+      <div class="chart-card">
+        <div class="chart-title">✅ Taux de recouvrement</div>
+        <div class="chart-sub">% cotisations payées / attendues par mois</div>
+        <div class="chart-wrap"><canvas id="chartRecouvrement"></canvas></div>
+      </div>
+    </div>
+
+  </div>
+  <footer class="page-footer">© 2026 APCF — Tous droits réservés.</footer>
+</div>
+
+</body>
+</html>

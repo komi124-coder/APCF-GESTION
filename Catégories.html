@@ -1,0 +1,694 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>APCF Gestion+ — Catégories</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+  import {
+    getFirestore, collection, getDocs, addDoc, updateDoc,
+    deleteDoc, doc, query, orderBy, serverTimestamp
+  } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+  // 🔑 REMPLACE CES VALEURS PAR TES CLÉS FIREBASE
+ const firebaseConfig = {
+    apiKey: "AIzaSyCvPl-j3UE00QghY-68X52LGLS-CAkLHoE",
+    authDomain: "comptabilite-616ad.firebaseapp.com",
+    projectId: "comptabilite-616ad",
+    storageBucket: "comptabilite-616ad.firebasestorage.app",
+    messagingSenderId: "188026509827",
+    appId: "1:188026509827:web:4eccb5a772acb094c64c36"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const db  = getFirestore(app);
+
+  const PALETTE = [
+    "#2563eb","#16a34a","#ea580c","#dc2626","#7c3aed",
+    "#0891b2","#d97706","#db2777","#059669","#4f46e5"
+  ];
+  const ICONS = ["👥","🏅","⭐","🎖️","🤝","💼","🌟","🏆","📋","🎓"];
+
+  let allCategories = [];
+  let allMembers    = [];
+  let editingId     = null;
+
+  // ══════════════════════════════════════
+  // CHARGEMENT
+  // ══════════════════════════════════════
+  async function loadAll() {
+    showLoader(true);
+    try {
+      let cSnap;
+      try { cSnap = await getDocs(query(collection(db,"categories"), orderBy("createdAt","asc"))); }
+      catch { cSnap = await getDocs(collection(db,"categories")); }
+      allCategories = cSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+
+      const mSnap = await getDocs(collection(db,"membres"));
+      allMembers  = mSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+    } catch(e) { showToast("Erreur : "+e.message,"error"); }
+    renderCards();
+    renderTable();
+    renderStats();
+    showLoader(false);
+  }
+
+  // ══════════════════════════════════════
+  // STATS
+  // ══════════════════════════════════════
+  function renderStats() {
+    document.getElementById("statTotal").textContent    = allCategories.length;
+    document.getElementById("statActives").textContent  = allCategories.filter(c=>c.actif!==false).length;
+    document.getElementById("statMembres").textContent  = allMembers.length;
+    const cotisTotal = allCategories.reduce((s,c)=>s+(Number(c.cotisationMensuelle)||0),0);
+    document.getElementById("statCotis").textContent    = cotisTotal.toLocaleString("fr-FR")+" FCFA";
+  }
+
+  // ══════════════════════════════════════
+  // CARTES VISUELLES
+  // ══════════════════════════════════════
+  function renderCards() {
+    const container = document.getElementById("categoriesGrid");
+    if (!allCategories.length) {
+      container.innerHTML = `<div style="grid-column:1/-1;text-align:center;padding:48px;color:var(--text-muted)">
+        <div style="font-size:40px;margin-bottom:12px">🏷️</div>
+        <div style="font-weight:600;font-size:15px">Aucune catégorie créée</div>
+        <div style="font-size:13px;margin-top:4px">Crée ta première catégorie pour organiser tes membres.</div>
+        <button class="btn-primary" style="margin-top:16px" onclick="openAddModal()">+ Créer une catégorie</button>
+      </div>`;
+      return;
+    }
+
+    container.innerHTML = allCategories.map(cat => {
+      const count   = allMembers.filter(m => m.categorie === cat.nom).length;
+      const color   = cat.couleur || "#2563eb";
+      const icon    = cat.icone  || "👥";
+      const cotis   = cat.cotisationMensuelle ? Number(cat.cotisationMensuelle).toLocaleString("fr-FR")+" FCFA/mois" : "—";
+      const actif   = cat.actif !== false;
+      const pct     = allMembers.length ? Math.round(count/allMembers.length*100) : 0;
+
+      return `
+        <div class="cat-card" style="--cat-color:${color}">
+          <div class="cat-card-header">
+            <div class="cat-icon-wrap" style="background:${color}20">${icon}</div>
+            <div class="cat-actions">
+              <button class="action-btn edit" onclick="openEditModal('${cat.id}')" title="Modifier">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+              </button>
+              <button class="action-btn del" onclick="deleteCategorie('${cat.id}','${cat.nom}')" title="Supprimer">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="cat-name">${cat.nom}</div>
+          <div class="cat-desc">${cat.description||"Aucune description"}</div>
+          <div class="cat-meta">
+            <div class="cat-meta-item">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
+              <span>${count} membre${count>1?"s":""}</span>
+            </div>
+            <div class="cat-meta-item">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+              <span>${cotis}</span>
+            </div>
+          </div>
+          <div class="cat-bar-wrap">
+            <div class="cat-bar-track">
+              <div class="cat-bar-fill" style="width:${pct}%;background:${color}"></div>
+            </div>
+            <span class="cat-bar-pct">${pct}% des membres</span>
+          </div>
+          <div class="cat-footer">
+            <span class="badge ${actif?"badge-active":"badge-inactive"}">${actif?"Active":"Inactive"}</span>
+            ${cat.cotisationObligatoire?`<span class="badge badge-late" style="font-size:10px">Obligatoire</span>`:`<span class="badge" style="background:#f1f5f9;color:#64748b;font-size:10px">Facultative</span>`}
+          </div>
+        </div>`;
+    }).join("");
+  }
+
+  // ══════════════════════════════════════
+  // TABLE
+  // ══════════════════════════════════════
+  function renderTable() {
+    const tbody = document.getElementById("catTableBody");
+    if (!allCategories.length) {
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:32px;color:var(--text-muted)">Aucune catégorie.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = allCategories.map((cat,i) => {
+      const count = allMembers.filter(m => m.categorie===cat.nom).length;
+      const actif = cat.actif !== false;
+      return `
+        <tr>
+          <td>${i+1}</td>
+          <td>
+            <div style="display:flex;align-items:center;gap:10px">
+              <div style="width:34px;height:34px;border-radius:8px;background:${(cat.couleur||"#2563eb")}20;display:flex;align-items:center;justify-content:center;font-size:16px">${cat.icone||"👥"}</div>
+              <div>
+                <div style="font-weight:600">${cat.nom}</div>
+                <div style="font-size:11px;color:var(--text-muted)">${cat.description||"—"}</div>
+              </div>
+            </div>
+          </td>
+          <td>
+            <div style="display:flex;align-items:center;gap:6px">
+              <div style="width:10px;height:10px;border-radius:50%;background:${cat.couleur||"#2563eb"}"></div>
+              ${cat.couleur||"—"}
+            </div>
+          </td>
+          <td style="font-weight:600">${count}</td>
+          <td>${cat.cotisationMensuelle ? Number(cat.cotisationMensuelle).toLocaleString("fr-FR")+" FCFA" : "—"}</td>
+          <td>
+            <span class="badge ${actif?"badge-active":"badge-inactive"}">${actif?"Active":"Inactive"}</span>
+          </td>
+          <td>
+            <div class="action-btns">
+              <button class="action-btn edit" onclick="openEditModal('${cat.id}')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
+              <button class="action-btn del" onclick="deleteCategorie('${cat.id}','${cat.nom}')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg></button>
+            </div>
+          </td>
+        </tr>`;
+    }).join("");
+  }
+
+  // ══════════════════════════════════════
+  // MODAL AJOUT / MODIFICATION
+  // ══════════════════════════════════════
+  window.openAddModal = function() {
+    editingId = null;
+    document.getElementById("modalTitle").textContent = "Nouvelle catégorie";
+    document.getElementById("catForm").reset();
+    document.getElementById("fieldCouleur").value    = PALETTE[0];
+    document.getElementById("fieldIcone").value      = ICONS[0];
+    document.getElementById("fieldActif").checked    = true;
+    document.getElementById("fieldOblig").checked    = false;
+    updatePreview();
+    openModal("catModal");
+  };
+
+  window.openEditModal = function(id) {
+    const c = allCategories.find(x=>x.id===id);
+    if (!c) return;
+    editingId = id;
+    document.getElementById("modalTitle").textContent    = "Modifier la catégorie";
+    document.getElementById("fieldNom").value            = c.nom||"";
+    document.getElementById("fieldDescription").value   = c.description||"";
+    document.getElementById("fieldCouleur").value        = c.couleur||PALETTE[0];
+    document.getElementById("fieldIcone").value          = c.icone||ICONS[0];
+    document.getElementById("fieldCotis").value          = c.cotisationMensuelle||"";
+    document.getElementById("fieldActif").checked        = c.actif!==false;
+    document.getElementById("fieldOblig").checked        = !!c.cotisationObligatoire;
+    updatePreview();
+    openModal("catModal");
+  };
+
+  window.updatePreview = function() {
+    const nom    = document.getElementById("fieldNom").value||"Nom catégorie";
+    const icone  = document.getElementById("fieldIcone").value;
+    const couleur= document.getElementById("fieldCouleur").value;
+    document.getElementById("prevIcon").textContent  = icone;
+    document.getElementById("prevIcon").style.background = couleur+"20";
+    document.getElementById("prevName").textContent  = nom;
+    document.getElementById("prevDot").style.background  = couleur;
+  };
+
+  window.saveCategorie = async function() {
+    const btn = document.getElementById("saveCatBtn");
+    btn.disabled=true; btn.textContent="Enregistrement…";
+
+    const data = {
+      nom:                  document.getElementById("fieldNom").value.trim(),
+      description:          document.getElementById("fieldDescription").value.trim(),
+      couleur:              document.getElementById("fieldCouleur").value,
+      icone:                document.getElementById("fieldIcone").value,
+      cotisationMensuelle:  Number(document.getElementById("fieldCotis").value)||0,
+      actif:                document.getElementById("fieldActif").checked,
+      cotisationObligatoire:document.getElementById("fieldOblig").checked,
+    };
+
+    if (!data.nom) {
+      showToast("Le nom est obligatoire.","error");
+      btn.disabled=false; btn.textContent="Enregistrer"; return;
+    }
+
+    // Vérifier doublon
+    const doublon = allCategories.find(c=>c.nom.toLowerCase()===data.nom.toLowerCase() && c.id!==editingId);
+    if (doublon) {
+      showToast("Une catégorie avec ce nom existe déjà.","error");
+      btn.disabled=false; btn.textContent="Enregistrer"; return;
+    }
+
+    try {
+      if (editingId) {
+        await updateDoc(doc(db,"categories",editingId),{...data,updatedAt:serverTimestamp()});
+        showToast("Catégorie mise à jour !");
+      } else {
+        await addDoc(collection(db,"categories"),{...data,createdAt:serverTimestamp()});
+        showToast("Catégorie créée !");
+      }
+      closeModal("catModal");
+      await loadAll();
+    } catch(e) { showToast("Erreur : "+e.message,"error"); }
+    btn.disabled=false; btn.textContent="Enregistrer";
+  };
+
+  // ══════════════════════════════════════
+  // SUPPRESSION
+  // ══════════════════════════════════════
+  window.deleteCategorie = function(id, nom) {
+    const count = allMembers.filter(m=>m.categorie===nom).length;
+    document.getElementById("deleteNom").textContent = nom;
+    document.getElementById("deleteWarning").style.display = count>0 ? "block":"none";
+    document.getElementById("deleteCount").textContent = count;
+    document.getElementById("confirmDeleteBtn").onclick = async () => {
+      try {
+        await deleteDoc(doc(db,"categories",id));
+        showToast("Catégorie supprimée.");
+        closeModal("deleteModal");
+        await loadAll();
+      } catch(e) { showToast("Erreur : "+e.message,"error"); }
+    };
+    openModal("deleteModal");
+  };
+
+  // ── Utilitaires ──
+  function openModal(id){document.getElementById(id).classList.add("open");}
+  window.closeModal=id=>document.getElementById(id).classList.remove("open");
+  function showLoader(v){document.getElementById("pageLoader").style.display=v?"flex":"none";}
+  function showToast(msg,type="success"){
+    const t=document.getElementById("toast");
+    t.textContent=msg; t.className="toast show "+type;
+    setTimeout(()=>t.classList.remove("show"),3500);
+  }
+
+  window.addEventListener("DOMContentLoaded",()=>{
+    loadAll();
+    // Live preview
+    ["fieldNom","fieldIcone","fieldCouleur"].forEach(id=>{
+      document.getElementById(id)?.addEventListener("input",updatePreview);
+      document.getElementById(id)?.addEventListener("change",updatePreview);
+    });
+    document.querySelectorAll(".modal-overlay").forEach(el=>
+      el.addEventListener("click",e=>{if(e.target===el)el.classList.remove("open");}));
+  });
+</script>
+
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}
+:root{
+  --sidebar-bg:#0f1b2d; --sidebar-hover:#1a2d47;
+  --accent-blue:#2563eb; --accent-green:#16a34a; --accent-orange:#ea580c; --accent-red:#dc2626;
+  --bg:#f1f5f9; --surface:#fff; --border:#e2e8f0;
+  --text-primary:#0f172a; --text-secondary:#64748b; --text-muted:#94a3b8;
+  --status-ok:#16a34a; --status-ok-bg:#dcfce7;
+  --status-late:#d97706; --status-late-bg:#fef3c7;
+  --status-active:#2563eb; --status-active-bg:#dbeafe;
+  --status-inactive:#64748b; --status-inactive-bg:#f1f5f9;
+}
+body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text-primary);display:flex;min-height:100vh;font-size:14px;}
+
+/* SIDEBAR */
+.sidebar{width:220px;min-width:220px;background:var(--sidebar-bg);display:flex;flex-direction:column;position:fixed;top:0;left:0;height:100vh;z-index:100;overflow-y:auto;}
+.sidebar-logo{padding:20px 18px 16px;display:flex;align-items:center;gap:10px;border-bottom:1px solid rgba(255,255,255,0.07);}
+.logo-icon{width:42px;height:42px;background:linear-gradient(135deg,#f59e0b,#ea580c);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;}
+.logo-text{color:#fff;}.logo-text strong{display:block;font-size:15px;font-weight:700;}.logo-text span{font-size:10px;color:#22c55e;font-weight:600;text-transform:uppercase;letter-spacing:1px;}
+.sidebar-subtitle{padding:10px 18px 14px;font-size:10px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.8px;}
+.nav-item{display:flex;align-items:center;gap:10px;padding:10px 18px;color:#94a3b8;text-decoration:none;font-size:13.5px;font-weight:500;cursor:pointer;transition:background 0.15s,color 0.15s;}
+.nav-item:hover{background:var(--sidebar-hover);color:#e2e8f0;}.nav-item.active{background:var(--accent-blue);color:#fff;}
+.nav-item svg{width:17px;height:17px;flex-shrink:0;}
+.sidebar-footer{margin-top:auto;border-top:1px solid rgba(255,255,255,0.07);}
+.year-selector{margin:12px 14px;background:rgba(255,255,255,0.07);border-radius:8px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;cursor:pointer;}
+.year-selector .label{font-size:10px;color:#64748b;text-transform:uppercase;}.year-selector .year{font-size:16px;font-weight:700;color:#fff;}
+.logout-btn{display:flex;align-items:center;gap:10px;padding:12px 18px 16px;color:#ef4444;font-size:13px;font-weight:500;cursor:pointer;}
+.logout-btn svg{width:16px;height:16px;}
+
+/* MAIN */
+.main{margin-left:220px;flex:1;display:flex;flex-direction:column;min-height:100vh;}
+.topbar{background:var(--surface);border-bottom:1px solid var(--border);padding:0 28px;height:58px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:50;}
+.topbar-left{display:flex;align-items:center;gap:12px;}.topbar-left button{background:none;border:none;cursor:pointer;color:var(--text-secondary);padding:4px;}
+.topbar-title{font-size:18px;font-weight:700;}.topbar-right{display:flex;align-items:center;gap:14px;}
+.notif-btn{position:relative;background:none;border:none;cursor:pointer;color:var(--text-secondary);padding:6px;}.notif-btn svg{width:22px;height:22px;}
+.notif-badge{position:absolute;top:2px;right:2px;background:#ef4444;color:#fff;font-size:9px;font-weight:700;width:16px;height:16px;border-radius:50%;display:flex;align-items:center;justify-content:center;}
+.user-chip{display:flex;align-items:center;gap:8px;cursor:pointer;padding:4px 10px 4px 4px;border-radius:24px;border:1px solid var(--border);background:#f8fafc;}
+.user-avatar-top{width:32px;height:32px;background:var(--accent-blue);border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:700;}
+.user-name{font-size:12px;font-weight:600;}.user-role{font-size:10px;color:var(--text-muted);}
+
+/* CONTENT */
+.content{padding:24px 28px;flex:1;display:flex;flex-direction:column;gap:22px;}
+
+/* STATS */
+.stat-strip{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;}
+.stat-card{background:var(--surface);border-radius:12px;padding:16px;display:flex;align-items:center;gap:12px;box-shadow:0 1px 3px rgba(0,0,0,0.06);}
+.stat-icon{width:44px;height:44px;border-radius:10px;display:flex;align-items:center;justify-content:center;flex-shrink:0;}
+.stat-icon svg{width:22px;height:22px;}
+.stat-icon.blue{background:#dbeafe;color:#2563eb;}.stat-icon.green{background:#dcfce7;color:#16a34a;}
+.stat-icon.orange{background:#ffedd5;color:#ea580c;}.stat-icon.purple{background:#ede9fe;color:#7c3aed;}
+.stat-label{font-size:11px;color:var(--text-secondary);font-weight:500;margin-bottom:2px;}
+.stat-value{font-size:22px;font-weight:700;}.stat-value.sm{font-size:15px;}
+
+/* SECTION HEADER */
+.section-hdr{display:flex;align-items:center;justify-content:space-between;margin-bottom:2px;}
+.section-title{font-size:15px;font-weight:700;color:var(--text-primary);}
+
+/* CARDS GRID */
+.cats-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px;}
+.cat-card{background:var(--surface);border-radius:14px;padding:18px;box-shadow:0 1px 3px rgba(0,0,0,0.07);border-top:3px solid var(--cat-color,#2563eb);transition:box-shadow 0.2s,transform 0.2s;}
+.cat-card:hover{box-shadow:0 6px 20px rgba(0,0,0,0.1);transform:translateY(-2px);}
+.cat-card-header{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:12px;}
+.cat-icon-wrap{width:42px;height:42px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:20px;}
+.cat-actions{display:flex;gap:5px;}
+.cat-name{font-size:15px;font-weight:700;color:var(--text-primary);margin-bottom:4px;}
+.cat-desc{font-size:12px;color:var(--text-secondary);margin-bottom:12px;line-height:1.5;min-height:36px;}
+.cat-meta{display:flex;flex-direction:column;gap:5px;margin-bottom:12px;}
+.cat-meta-item{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary);}
+.cat-bar-wrap{margin-bottom:12px;}
+.cat-bar-track{height:5px;background:#e2e8f0;border-radius:99px;overflow:hidden;margin-bottom:4px;}
+.cat-bar-fill{height:100%;border-radius:99px;transition:width 0.6s ease;}
+.cat-bar-pct{font-size:10.5px;color:var(--text-muted);}
+.cat-footer{display:flex;gap:6px;align-items:center;}
+
+/* TABLE */
+.table-card{background:var(--surface);border-radius:12px;box-shadow:0 1px 3px rgba(0,0,0,0.06);overflow:hidden;}
+table{width:100%;border-collapse:collapse;}
+thead th{padding:10px 14px;text-align:left;font-size:11.5px;font-weight:600;color:var(--text-secondary);background:#f8fafc;border-bottom:1px solid var(--border);text-transform:uppercase;letter-spacing:0.4px;}
+tbody tr{border-bottom:1px solid #f1f5f9;transition:background 0.1s;}tbody tr:hover{background:#f8fafc;}
+tbody td{padding:11px 14px;font-size:13px;vertical-align:middle;}
+
+.badge{display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:99px;font-size:11.5px;font-weight:600;}
+.badge-active{background:var(--status-active-bg);color:var(--status-active);}
+.badge-inactive{background:var(--status-inactive-bg);color:var(--status-inactive);}
+.badge-late{background:var(--status-late-bg);color:var(--status-late);}
+.action-btns{display:flex;gap:6px;}
+.action-btn{width:28px;height:28px;border-radius:6px;border:none;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:filter 0.12s;}
+.action-btn svg{width:13px;height:13px;}
+.action-btn.edit{background:#fef3c7;color:#d97706;}.action-btn.del{background:#fee2e2;color:#dc2626;}
+.action-btn:hover{filter:brightness(0.88);}
+
+/* BTNS */
+.btn-primary{display:flex;align-items:center;gap:6px;background:var(--accent-blue);color:#fff;border:none;border-radius:8px;padding:9px 16px;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;font-family:inherit;transition:background 0.15s;}
+.btn-primary:hover{background:#1d4ed8;}.btn-primary svg{width:15px;height:15px;}
+.btn-cancel{display:flex;align-items:center;gap:6px;background:#f8fafc;color:var(--text-secondary);border:1px solid var(--border);border-radius:8px;padding:9px 18px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;}
+
+/* MODALS */
+.modal-overlay{position:fixed;inset:0;background:rgba(15,27,45,0.55);z-index:200;display:none;align-items:center;justify-content:center;padding:16px;}
+.modal-overlay.open{display:flex;}
+.modal{background:var(--surface);border-radius:16px;box-shadow:0 20px 60px rgba(0,0,0,0.25);width:100%;max-width:520px;max-height:90vh;overflow-y:auto;animation:slideUp 0.22s ease;}
+@keyframes slideUp{from{transform:translateY(20px);opacity:0;}}
+.modal-header{padding:20px 24px 16px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);}
+.modal-title{font-size:16px;font-weight:700;}.modal-close{background:none;border:none;cursor:pointer;color:var(--text-muted);padding:4px;border-radius:6px;}
+.modal-close svg{width:20px;height:20px;}.modal-body{padding:20px 24px;}
+.modal-footer{padding:16px 24px 20px;display:flex;gap:10px;justify-content:flex-end;border-top:1px solid var(--border);}
+.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;}
+.form-group{display:flex;flex-direction:column;gap:5px;}.form-group.full{grid-column:1/-1;}
+.form-label{font-size:12px;font-weight:600;color:var(--text-secondary);}.form-label .req{color:#ef4444;}
+.form-input,.form-select,.form-textarea{border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;font-family:inherit;color:var(--text-primary);background:#fff;outline:none;transition:border-color 0.15s;width:100%;}
+.form-input:focus,.form-select:focus,.form-textarea:focus{border-color:var(--accent-blue);box-shadow:0 0 0 3px rgba(37,99,235,0.1);}
+.form-textarea{resize:vertical;min-height:70px;}
+.toggle-row{display:flex;align-items:center;justify-content:space-between;padding:10px 12px;background:#f8fafc;border-radius:8px;border:1px solid var(--border);}
+.toggle-label{font-size:13px;font-weight:500;color:var(--text-primary);}
+.toggle-sub{font-size:11px;color:var(--text-muted);}
+.toggle{position:relative;width:36px;height:20px;flex-shrink:0;}
+.toggle input{opacity:0;width:0;height:0;}
+.toggle-slider{position:absolute;inset:0;background:#cbd5e1;border-radius:99px;cursor:pointer;transition:background 0.2s;}
+.toggle-slider:before{content:"";position:absolute;width:14px;height:14px;left:3px;top:3px;background:#fff;border-radius:50%;transition:transform 0.2s;}
+.toggle input:checked+.toggle-slider{background:var(--accent-blue);}
+.toggle input:checked+.toggle-slider:before{transform:translateX(16px);}
+
+/* PREVIEW */
+.preview-card{background:#f8fafc;border-radius:10px;padding:14px 16px;border:1px solid var(--border);display:flex;align-items:center;gap:12px;margin-bottom:0;}
+.preview-icon{width:38px;height:38px;border-radius:9px;display:flex;align-items:center;justify-content:center;font-size:18px;transition:background 0.2s;}
+.preview-name{font-size:14px;font-weight:700;}
+.preview-dot{width:10px;height:10px;border-radius:50%;display:inline-block;margin-right:5px;transition:background 0.2s;}
+
+/* COLOR PALETTE */
+.color-palette{display:flex;gap:8px;flex-wrap:wrap;}
+.color-swatch{width:24px;height:24px;border-radius:50%;cursor:pointer;border:2px solid transparent;transition:transform 0.12s,border-color 0.12s;}
+.color-swatch:hover{transform:scale(1.2);}
+.color-swatch.selected{border-color:#0f172a;transform:scale(1.15);}
+
+/* ICON PICKER */
+.icon-picker{display:flex;gap:8px;flex-wrap:wrap;}
+.icon-opt{width:32px;height:32px;border-radius:7px;background:#f1f5f9;display:flex;align-items:center;justify-content:center;font-size:16px;cursor:pointer;transition:background 0.12s,transform 0.12s;border:2px solid transparent;}
+.icon-opt:hover{background:#e2e8f0;transform:scale(1.1);}
+.icon-opt.selected{background:var(--accent-blue);border-color:var(--accent-blue);}
+
+/* DELETE MODAL */
+.delete-body{padding:24px;text-align:center;}.delete-icon{font-size:40px;margin-bottom:12px;}
+.delete-title{font-size:16px;font-weight:700;margin-bottom:8px;}.delete-desc{font-size:13px;color:var(--text-secondary);line-height:1.5;}
+.delete-warning{background:#fef3c7;border:1px solid #fde68a;border-radius:8px;padding:10px 12px;margin-top:12px;font-size:12.5px;color:#92400e;text-align:left;}
+.delete-footer{padding:0 24px 24px;display:flex;gap:10px;}
+.btn-danger{flex:1;background:#dc2626;color:#fff;border:none;border-radius:8px;padding:10px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;}
+.btn-danger:hover{background:#b91c1c;}
+
+/* LOADER */
+.page-loader{position:fixed;inset:0;background:rgba(255,255,255,0.8);z-index:300;display:none;align-items:center;justify-content:center;gap:10px;font-size:13px;color:var(--text-secondary);}
+.spinner{width:20px;height:20px;border:2px solid var(--border);border-top-color:var(--accent-blue);border-radius:50%;animation:spin 0.7s linear infinite;}
+@keyframes spin{to{transform:rotate(360deg);}}
+
+.toast{position:fixed;bottom:24px;right:24px;background:var(--text-primary);color:#fff;padding:12px 20px;border-radius:10px;font-size:13px;font-weight:500;z-index:999;opacity:0;transform:translateY(12px);transition:all 0.3s;pointer-events:none;}
+.toast.show{opacity:1;transform:translateY(0);}.toast.error{background:#dc2626;}.toast.success{background:#16a34a;}
+.page-footer{text-align:center;padding:14px;font-size:11.5px;color:var(--text-muted);border-top:1px solid var(--border);background:var(--surface);}
+</style>
+</head>
+<body>
+
+<!-- PAGE LOADER -->
+<div class="page-loader" id="pageLoader"><div class="spinner"></div> Chargement…</div>
+
+<!-- SIDEBAR -->
+<aside class="sidebar">
+  <div class="sidebar-logo">
+    <div class="logo-icon">🏦</div>
+    <div class="logo-text"><strong>APCF</strong><span>Members Manager</span></div>
+  </div>
+  <div class="sidebar-subtitle">Système de gestion des membres</div>
+  <a class="nav-item" href="dashboard.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Tableau de bord</a>
+  <a class="nav-item" href="membres.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Membres</a>
+  <a class="nav-item" href="cotisations.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>Cotisations</a>
+  <a class="nav-item" href="paiement.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>Paiements</a>
+  <a class="nav-item active" href="categories.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>Catégories</a>
+  <a class="nav-item" href="statistiques.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>Statistiques</a>
+  <a class="nav-item" href="rapports.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>Rapports</a>
+  <a class="nav-item" href="parametres.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M4.93 4.93a10 10 0 0 0 0 14.14"/></svg>Paramètres</a>
+  <a class="nav-item" href="utilisateurs.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>Utilisateurs</a>
+  <div class="sidebar-footer">
+    <div class="year-selector">
+      <div><div class="label">Exercice en cours</div><div class="year">2026</div></div>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><polyline points="6 9 12 15 18 9"/></svg>
+    </div>
+    <div class="logout-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>Déconnexion</div>
+  </div>
+</aside>
+
+<!-- MAIN -->
+<div class="main">
+  <header class="topbar">
+    <div class="topbar-left">
+      <button><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg></button>
+      <span class="topbar-title">Catégories</span>
+    </div>
+    <div class="topbar-right">
+      <button class="notif-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span class="notif-badge">3</span></button>
+      <div class="user-chip">
+        <div class="user-avatar-top">AA</div>
+        <div><div class="user-name">Admin APCF</div><div class="user-role">Administrateur</div></div>
+      </div>
+    </div>
+  </header>
+
+  <div class="content">
+
+    <!-- STATS -->
+    <div class="stat-strip">
+      <div class="stat-card"><div class="stat-icon blue"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg></div><div><div class="stat-label">Total catégories</div><div class="stat-value" id="statTotal">—</div></div></div>
+      <div class="stat-card"><div class="stat-icon green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg></div><div><div class="stat-label">Actives</div><div class="stat-value" id="statActives">—</div></div></div>
+      <div class="stat-card"><div class="stat-icon orange"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></div><div><div class="stat-label">Total membres</div><div class="stat-value" id="statMembres">—</div></div></div>
+      <div class="stat-card"><div class="stat-icon purple"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></div><div><div class="stat-label">Cotisation totale</div><div class="stat-value sm" id="statCotis">—</div></div></div>
+    </div>
+
+    <!-- CARTES CATÉGORIES -->
+    <div>
+      <div class="section-hdr" style="margin-bottom:14px">
+        <span class="section-title">Toutes les catégories</span>
+        <button class="btn-primary" onclick="openAddModal()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          Nouvelle catégorie
+        </button>
+      </div>
+      <div class="cats-grid" id="categoriesGrid">
+        <div style="grid-column:1/-1;text-align:center;padding:40px;color:var(--text-muted)">
+          <div class="spinner" style="margin:0 auto 8px"></div>Chargement…
+        </div>
+      </div>
+    </div>
+
+    <!-- TABLE RÉCAPITULATIF -->
+    <div>
+      <div class="section-hdr" style="margin-bottom:14px">
+        <span class="section-title">Récapitulatif</span>
+      </div>
+      <div class="table-card">
+        <table>
+          <thead>
+            <tr><th>N°</th><th>Catégorie</th><th>Couleur</th><th>Membres</th><th>Cotisation mensuelle</th><th>Statut</th><th>Actions</th></tr>
+          </thead>
+          <tbody id="catTableBody">
+            <tr><td colspan="7" style="text-align:center;padding:32px;color:var(--text-muted)"><div class="spinner" style="margin:0 auto 8px"></div>Chargement…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+  </div>
+  <footer class="page-footer">© 2026 APCF — Tous droits réservés.</footer>
+</div>
+
+<!-- ══ MODAL CATÉGORIE ══ -->
+<div class="modal-overlay" id="catModal">
+  <div class="modal">
+    <div class="modal-header">
+      <span class="modal-title" id="modalTitle">Nouvelle catégorie</span>
+      <button class="modal-close" onclick="closeModal('catModal')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+    </div>
+    <div class="modal-body">
+
+      <!-- PRÉVISUALISATION -->
+      <div class="preview-card" style="margin-bottom:18px">
+        <div class="preview-icon" id="prevIcon">👥</div>
+        <div>
+          <div style="font-size:10.5px;color:var(--text-muted);font-weight:600;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:3px">Aperçu</div>
+          <div class="preview-name" id="prevName">Nom catégorie</div>
+          <div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px">
+            <span class="preview-dot" id="prevDot"></span>Couleur sélectionnée
+          </div>
+        </div>
+      </div>
+
+      <form id="catForm" onsubmit="return false">
+        <div class="form-grid">
+          <div class="form-group full">
+            <label class="form-label">Nom <span class="req">*</span></label>
+            <input id="fieldNom" class="form-input" type="text" placeholder="Ex: Bureau exécutif">
+          </div>
+          <div class="form-group full">
+            <label class="form-label">Description</label>
+            <textarea id="fieldDescription" class="form-textarea" placeholder="Description de la catégorie…"></textarea>
+          </div>
+
+          <!-- COULEUR -->
+          <div class="form-group full">
+            <label class="form-label">Couleur</label>
+            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+              <div class="color-palette" id="colorPalette">
+                <div class="color-swatch selected" style="background:#2563eb" data-color="#2563eb" onclick="selectColor('#2563eb',this)"></div>
+                <div class="color-swatch" style="background:#16a34a" data-color="#16a34a" onclick="selectColor('#16a34a',this)"></div>
+                <div class="color-swatch" style="background:#ea580c" data-color="#ea580c" onclick="selectColor('#ea580c',this)"></div>
+                <div class="color-swatch" style="background:#dc2626" data-color="#dc2626" onclick="selectColor('#dc2626',this)"></div>
+                <div class="color-swatch" style="background:#7c3aed" data-color="#7c3aed" onclick="selectColor('#7c3aed',this)"></div>
+                <div class="color-swatch" style="background:#0891b2" data-color="#0891b2" onclick="selectColor('#0891b2',this)"></div>
+                <div class="color-swatch" style="background:#d97706" data-color="#d97706" onclick="selectColor('#d97706',this)"></div>
+                <div class="color-swatch" style="background:#db2777" data-color="#db2777" onclick="selectColor('#db2777',this)"></div>
+                <div class="color-swatch" style="background:#059669" data-color="#059669" onclick="selectColor('#059669',this)"></div>
+                <div class="color-swatch" style="background:#4f46e5" data-color="#4f46e5" onclick="selectColor('#4f46e5',this)"></div>
+              </div>
+              <input id="fieldCouleur" class="form-input" type="color" style="width:40px;height:36px;padding:2px;cursor:pointer;flex-shrink:0">
+            </div>
+          </div>
+
+          <!-- ICÔNE -->
+          <div class="form-group full">
+            <label class="form-label">Icône</label>
+            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+              <div class="icon-picker">
+                <div class="icon-opt selected" data-icon="👥" onclick="selectIcon('👥',this)">👥</div>
+                <div class="icon-opt" data-icon="🏅" onclick="selectIcon('🏅',this)">🏅</div>
+                <div class="icon-opt" data-icon="⭐" onclick="selectIcon('⭐',this)">⭐</div>
+                <div class="icon-opt" data-icon="🎖️" onclick="selectIcon('🎖️',this)">🎖️</div>
+                <div class="icon-opt" data-icon="🤝" onclick="selectIcon('🤝',this)">🤝</div>
+                <div class="icon-opt" data-icon="💼" onclick="selectIcon('💼',this)">💼</div>
+                <div class="icon-opt" data-icon="🌟" onclick="selectIcon('🌟',this)">🌟</div>
+                <div class="icon-opt" data-icon="🏆" onclick="selectIcon('🏆',this)">🏆</div>
+                <div class="icon-opt" data-icon="📋" onclick="selectIcon('📋',this)">📋</div>
+                <div class="icon-opt" data-icon="🎓" onclick="selectIcon('🎓',this)">🎓</div>
+              </div>
+              <input id="fieldIcone" class="form-input" type="text" maxlength="2" placeholder="🏷️" style="width:56px;text-align:center;font-size:18px;">
+            </div>
+          </div>
+
+          <div class="form-group full">
+            <label class="form-label">Cotisation mensuelle (FCFA)</label>
+            <input id="fieldCotis" class="form-input" type="number" min="0" placeholder="Ex: 5000">
+          </div>
+
+          <div class="form-group full">
+            <div class="toggle-row">
+              <div>
+                <div class="toggle-label">Catégorie active</div>
+                <div class="toggle-sub">Les membres peuvent être assignés à cette catégorie</div>
+              </div>
+              <label class="toggle"><input type="checkbox" id="fieldActif" checked><span class="toggle-slider"></span></label>
+            </div>
+          </div>
+          <div class="form-group full">
+            <div class="toggle-row">
+              <div>
+                <div class="toggle-label">Cotisation obligatoire</div>
+                <div class="toggle-sub">Les membres de cette catégorie doivent cotiser</div>
+              </div>
+              <label class="toggle"><input type="checkbox" id="fieldOblig"><span class="toggle-slider"></span></label>
+            </div>
+          </div>
+        </div>
+      </form>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-cancel" onclick="closeModal('catModal')">Annuler</button>
+      <button class="btn-primary" id="saveCatBtn" onclick="saveCategorie()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/></svg>
+        Enregistrer
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- ══ MODAL SUPPRESSION ══ -->
+<div class="modal-overlay" id="deleteModal">
+  <div class="modal" style="max-width:420px">
+    <div class="delete-body">
+      <div class="delete-icon">🗑️</div>
+      <div class="delete-title">Supprimer cette catégorie ?</div>
+      <p class="delete-desc">Tu es sur le point de supprimer <strong id="deleteNom"></strong>. Cette action est irréversible.</p>
+      <div class="delete-warning" id="deleteWarning" style="display:none">
+        ⚠️ <strong><span id="deleteCount">0</span> membre(s)</strong> sont assignés à cette catégorie. Ils ne seront pas supprimés mais leur catégorie deviendra vide.
+      </div>
+    </div>
+    <div class="delete-footer">
+      <button class="btn-cancel" style="flex:1" onclick="closeModal('deleteModal')">Annuler</button>
+      <button class="btn-danger" id="confirmDeleteBtn">Supprimer</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+  // Sélection couleur palette
+  window.selectColor = function(color, el) {
+    document.querySelectorAll(".color-swatch").forEach(s=>s.classList.remove("selected"));
+    el.classList.add("selected");
+    document.getElementById("fieldCouleur").value = color;
+    window.updatePreview?.();
+  };
+  // Sélection icône
+  window.selectIcon = function(icon, el) {
+    document.querySelectorAll(".icon-opt").forEach(s=>s.classList.remove("selected"));
+    el.classList.add("selected");
+    document.getElementById("fieldIcone").value = icon;
+    window.updatePreview?.();
+  };
+</script>
+</body>
+</html>

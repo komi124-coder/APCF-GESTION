@@ -1,0 +1,733 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>APCF Gestion+ — Utilisateurs</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+
+<script type="module">
+  import { initializeApp }       from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+  import { getFirestore, collection, getDocs, addDoc, updateDoc,
+           deleteDoc, doc, serverTimestamp }
+    from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+  import { getAuth, createUserWithEmailAndPassword,
+           sendPasswordResetEmail, updateProfile }
+    from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+
+  // 🔑 REMPLACE CES VALEURS PAR TES CLÉS FIREBASE
+  const firebaseConfig = {
+    apiKey: "AIzaSyCvPl-j3UE00QghY-68X52LGLS-CAkLHoE",
+    authDomain: "comptabilite-616ad.firebaseapp.com",
+    projectId: "comptabilite-616ad",
+    storageBucket: "comptabilite-616ad.firebasestorage.app",
+    messagingSenderId: "188026509827",
+    appId: "1:188026509827:web:4eccb5a772acb094c64c36"
+  };
+
+  const app  = initializeApp(firebaseConfig);
+  const db   = getFirestore(app);
+  const auth = getAuth(app);
+
+  const ROLES = {
+    admin:       { label:"Administrateur", color:"#dc2626", bg:"#fee2e2", icon:"👑" },
+    moderateur:  { label:"Modérateur",     color:"#7c3aed", bg:"#ede9fe", icon:"🛡️" },
+    tresorier:   { label:"Trésorier",      color:"#0891b2", bg:"#e0f2fe", icon:"💰" },
+    secretaire:  { label:"Secrétaire",     color:"#16a34a", bg:"#dcfce7", icon:"📋" },
+    lecteur:     { label:"Lecteur",        color:"#64748b", bg:"#f1f5f9", icon:"👁️" },
+  };
+
+  const PERMISSIONS = {
+    admin:      ["Tout gérer","Créer/supprimer utilisateurs","Paramètres","Rapports","Membres","Cotisations","Paiements"],
+    moderateur: ["Membres","Cotisations","Paiements","Catégories","Rapports"],
+    tresorier:  ["Cotisations","Paiements","Rapports","Statistiques"],
+    secretaire: ["Membres","Cotisations","Catégories"],
+    lecteur:    ["Tableau de bord","Statistiques (lecture seule)"],
+  };
+
+  let allUsers   = [];
+  let filtered   = [];
+  let editingId  = null;
+  let currentPage= 1;
+  let pageSize   = 10;
+
+  // ══════════════════════════════════════
+  // CHARGEMENT
+  // ══════════════════════════════════════
+  async function loadUsers() {
+    showLoader(true);
+    try {
+      const snap = await getDocs(collection(db,"utilisateurs"));
+      allUsers = snap.docs.map(d=>({id:d.id,...d.data()}));
+    } catch(e) { showToast("Erreur : "+e.message,"error"); }
+    applyFilters();
+    renderStats();
+    showLoader(false);
+  }
+
+  // ══════════════════════════════════════
+  // FILTRES
+  // ══════════════════════════════════════
+  function applyFilters() {
+    const search = document.getElementById("searchInput").value.toLowerCase().trim();
+    const role   = document.getElementById("filterRole").value;
+    const statut = document.getElementById("filterStatut").value;
+    filtered = allUsers.filter(u =>
+      (!search || `${u.prenom} ${u.nom} ${u.email}`.toLowerCase().includes(search))
+      && (!role   || u.role   === role)
+      && (!statut || u.statut === statut)
+    );
+    currentPage = 1;
+    renderTable();
+  }
+
+  // ══════════════════════════════════════
+  // STATS
+  // ══════════════════════════════════════
+  function renderStats() {
+    document.getElementById("statTotal").textContent   = allUsers.length;
+    document.getElementById("statActifs").textContent  = allUsers.filter(u=>u.statut==="Actif").length;
+    document.getElementById("statAdmins").textContent  = allUsers.filter(u=>u.role==="admin").length;
+    document.getElementById("statInactifs").textContent= allUsers.filter(u=>u.statut==="Inactif").length;
+  }
+
+  // ══════════════════════════════════════
+  // TABLE
+  // ══════════════════════════════════════
+  function renderTable() {
+    const tbody = document.getElementById("usersTableBody");
+    const start = (currentPage-1)*pageSize;
+    const page  = filtered.slice(start, start+pageSize);
+
+    if (!page.length) {
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:40px;color:var(--text-muted)">
+        <div style="font-size:32px;margin-bottom:8px">👤</div>
+        <div style="font-weight:600">Aucun utilisateur trouvé</div>
+        <div style="font-size:12px;margin-top:4px">Modifie les filtres ou crée un nouvel utilisateur.</div>
+      </td></tr>`;
+      renderPagination(); return;
+    }
+
+    tbody.innerHTML = page.map((u,i) => {
+      const num   = start+i+1;
+      const color = avatarColor(u.email||u.nom||"x");
+      const init  = ((u.prenom?.[0]||"")+(u.nom?.[0]||"")).toUpperCase()||"?";
+      const role  = ROLES[u.role] || { label:u.role||"—", color:"#64748b", bg:"#f1f5f9", icon:"👤" };
+      const actif = u.statut==="Actif";
+      const derniereConnexion = u.derniereConnexion || "Jamais";
+
+      return `
+        <tr>
+          <td>${num}</td>
+          <td>
+            <div style="display:flex;align-items:center;gap:10px">
+              <div class="user-av" style="background:${color}">${init}</div>
+              <div>
+                <div style="font-weight:600">${u.prenom||""} ${u.nom||""}</div>
+                <div style="font-size:11px;color:var(--text-muted)">${u.email||"—"}</div>
+              </div>
+            </div>
+          </td>
+          <td>
+            <span class="role-badge" style="background:${role.bg};color:${role.color}">
+              ${role.icon} ${role.label}
+            </span>
+          </td>
+          <td style="font-size:12px;color:var(--text-secondary)">${derniereConnexion}</td>
+          <td>${u.telephone||"—"}</td>
+          <td>
+            <span class="badge ${actif?"badge-active":"badge-inactive"}">${actif?"Actif":"Inactif"}</span>
+          </td>
+          <td>
+            <div class="action-btns">
+              <button class="action-btn view" onclick="openDetail('${u.id}')" title="Voir profil">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+              <button class="action-btn edit" onclick="openEditModal('${u.id}')" title="Modifier">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+              </button>
+              <button class="action-btn reset-pw" onclick="resetPassword('${u.email}')" title="Réinitialiser mot de passe">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              </button>
+              <button class="action-btn del" onclick="deleteUser('${u.id}','${u.prenom} ${u.nom}')" title="Supprimer">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+              </button>
+            </div>
+          </td>
+        </tr>`;
+    }).join("");
+    renderPagination();
+  }
+
+  // ══════════════════════════════════════
+  // PAGINATION
+  // ══════════════════════════════════════
+  function renderPagination() {
+    const total = filtered.length;
+    const pages = Math.ceil(total/pageSize)||1;
+    const start = Math.min((currentPage-1)*pageSize+1,total);
+    const end   = Math.min(currentPage*pageSize,total);
+    document.getElementById("paginationInfo").textContent =
+      total===0?"Aucun résultat":`Affichage ${start}–${end} sur ${total}`;
+    let btns=`<button class="page-btn" onclick="goPage(${currentPage-1})" ${currentPage===1?"disabled":""}>Précédent</button>`;
+    for(let p=1;p<=pages;p++){
+      if(pages>7&&p>3&&p<pages-1&&Math.abs(p-currentPage)>1){if(p===4||p===pages-2)btns+=`<button class="page-btn" disabled>…</button>`;continue;}
+      btns+=`<button class="page-btn ${p===currentPage?"active":""}" onclick="goPage(${p})">${p}</button>`;
+    }
+    btns+=`<button class="page-btn" onclick="goPage(${currentPage+1})" ${currentPage===pages?"disabled":""}>Suivant</button>`;
+    document.getElementById("paginationBtns").innerHTML=btns;
+  }
+  window.goPage=p=>{const pages=Math.ceil(filtered.length/pageSize)||1;if(p<1||p>pages)return;currentPage=p;renderTable();};
+
+  // ══════════════════════════════════════
+  // MODAL AJOUT / MODIFICATION
+  // ══════════════════════════════════════
+  window.openAddModal = function() {
+    editingId=null;
+    document.getElementById("modalTitle").textContent="Nouvel utilisateur";
+    document.getElementById("userForm").reset();
+    document.getElementById("fieldStatut").value="Actif";
+    document.getElementById("fieldRole").value="lecteur";
+    document.getElementById("pwGroup").style.display="flex";
+    document.getElementById("pw2Group").style.display="flex";
+    updateRolePreview("lecteur");
+    openModal("userModal");
+  };
+
+  window.openEditModal = function(id) {
+    const u=allUsers.find(x=>x.id===id);
+    if(!u) return;
+    editingId=id;
+    document.getElementById("modalTitle").textContent="Modifier l'utilisateur";
+    document.getElementById("fieldNom").value    = u.nom||"";
+    document.getElementById("fieldPrenom").value = u.prenom||"";
+    document.getElementById("fieldEmail").value  = u.email||"";
+    document.getElementById("fieldTel").value    = u.telephone||"";
+    document.getElementById("fieldRole").value   = u.role||"lecteur";
+    document.getElementById("fieldStatut").value = u.statut||"Actif";
+    document.getElementById("pwGroup").style.display="none";
+    document.getElementById("pw2Group").style.display="none";
+    updateRolePreview(u.role||"lecteur");
+    openModal("userModal");
+  };
+
+  window.updateRolePreview = function(role) {
+    const r = ROLES[role]||ROLES.lecteur;
+    const perms = PERMISSIONS[role]||[];
+    const el = document.getElementById("rolePreview");
+    el.innerHTML = `
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
+        <span class="role-badge" style="background:${r.bg};color:${r.color}">${r.icon} ${r.label}</span>
+      </div>
+      <div style="font-size:11.5px;color:var(--text-secondary);font-weight:600;margin-bottom:6px">PERMISSIONS :</div>
+      ${perms.map(p=>`<div style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary);margin-bottom:3px">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#16a34a" stroke-width="2.5" width="12" height="12"><polyline points="20 6 9 17 4 12"/></svg>${p}
+      </div>`).join("")}`;
+  };
+
+  window.saveUser = async function() {
+    const btn=document.getElementById("saveUserBtn");
+    btn.disabled=true; btn.textContent="Enregistrement…";
+
+    const nom    = document.getElementById("fieldNom").value.trim();
+    const prenom = document.getElementById("fieldPrenom").value.trim();
+    const email  = document.getElementById("fieldEmail").value.trim();
+    const tel    = document.getElementById("fieldTel").value.trim();
+    const role   = document.getElementById("fieldRole").value;
+    const statut = document.getElementById("fieldStatut").value;
+    const pw     = document.getElementById("fieldPw")?.value||"";
+    const pw2    = document.getElementById("fieldPw2")?.value||"";
+
+    if (!nom||!prenom||!email) {
+      showToast("Nom, prénom et email sont obligatoires.","error");
+      btn.disabled=false; btn.textContent="Enregistrer"; return;
+    }
+
+    if (!editingId && pw !== pw2) {
+      showToast("Les mots de passe ne correspondent pas.","error");
+      btn.disabled=false; btn.textContent="Enregistrer"; return;
+    }
+    if (!editingId && pw.length < 6) {
+      showToast("Le mot de passe doit contenir au moins 6 caractères.","error");
+      btn.disabled=false; btn.textContent="Enregistrer"; return;
+    }
+
+    const data = { nom, prenom, email, telephone:tel, role, statut };
+
+    try {
+      if (editingId) {
+        await updateDoc(doc(db,"utilisateurs",editingId),{...data,updatedAt:serverTimestamp()});
+        showToast("Utilisateur mis à jour !");
+      } else {
+        // Créer le compte Firebase Auth
+        const cred = await createUserWithEmailAndPassword(auth, email, pw);
+        await updateProfile(cred.user, { displayName:`${prenom} ${nom}` });
+        // Enregistrer dans Firestore
+        await addDoc(collection(db,"utilisateurs"),{
+          ...data, uid:cred.user.uid, createdAt:serverTimestamp(), derniereConnexion:"Jamais"
+        });
+        showToast("Utilisateur créé avec succès !");
+      }
+      closeModal("userModal");
+      await loadUsers();
+    } catch(e) {
+      const msg = e.code==="auth/email-already-in-use" ? "Cet email est déjà utilisé."
+                : e.code==="auth/invalid-email"         ? "Email invalide."
+                : "Erreur : "+e.message;
+      showToast(msg,"error");
+    }
+    btn.disabled=false; btn.textContent="Enregistrer";
+  };
+
+  // ══════════════════════════════════════
+  // RÉINITIALISATION MOT DE PASSE
+  // ══════════════════════════════════════
+  window.resetPassword = async function(email) {
+    if (!email) { showToast("Email introuvable.","error"); return; }
+    try {
+      await sendPasswordResetEmail(auth, email);
+      showToast(`Email de réinitialisation envoyé à ${email} !`);
+    } catch(e) { showToast("Erreur : "+e.message,"error"); }
+  };
+
+  // ══════════════════════════════════════
+  // DÉTAIL
+  // ══════════════════════════════════════
+  window.openDetail = function(id) {
+    const u=allUsers.find(x=>x.id===id);
+    if(!u) return;
+    const color = avatarColor(u.email||u.nom||"x");
+    const init  = ((u.prenom?.[0]||"")+(u.nom?.[0]||"")).toUpperCase()||"?";
+    const role  = ROLES[u.role]||{ label:u.role||"—", color:"#64748b", bg:"#f1f5f9", icon:"👤" };
+    const perms = PERMISSIONS[u.role]||[];
+
+    document.getElementById("detailContent").innerHTML = `
+      <div style="display:flex;align-items:center;gap:16px;margin-bottom:20px;padding-bottom:16px;border-bottom:1px solid var(--border)">
+        <div style="width:58px;height:58px;border-radius:50%;background:${color};display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:800;color:#fff;flex-shrink:0">${init}</div>
+        <div>
+          <div style="font-size:18px;font-weight:700">${u.prenom||""} ${u.nom||""}</div>
+          <div style="font-size:12px;color:var(--text-secondary)">${u.email||"—"}</div>
+          <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+            <span class="role-badge" style="background:${role.bg};color:${role.color}">${role.icon} ${role.label}</span>
+            <span class="badge ${u.statut==="Actif"?"badge-active":"badge-inactive"}">${u.statut||"—"}</span>
+          </div>
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:16px">
+        ${dr("📞","Téléphone",u.telephone)}
+        ${dr("📅","Dernière connexion",u.derniereConnexion)}
+        ${dr("📧","Email",u.email)}
+        ${dr("🗓️","Créé le",u.createdAt?.toDate?.()?.toLocaleDateString("fr-FR")||"—")}
+      </div>
+      <div style="background:#f8fafc;border-radius:10px;padding:14px">
+        <div style="font-size:11px;color:var(--text-muted);font-weight:700;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:10px">PERMISSIONS DE CE RÔLE</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px">
+          ${perms.map(p=>`<span style="background:#dbeafe;color:#1e40af;padding:3px 10px;border-radius:99px;font-size:11.5px;font-weight:600">${p}</span>`).join("")}
+        </div>
+      </div>
+      <div style="display:flex;gap:10px;margin-top:18px">
+        <button class="btn-primary" style="flex:1" onclick="closeModal('detailModal');openEditModal('${u.id}')">✏️ Modifier</button>
+        <button class="btn-secondary" onclick="resetPassword('${u.email}');closeModal('detailModal')">🔑 Réinitialiser MDP</button>
+      </div>`;
+    openModal("detailModal");
+  };
+
+  function dr(icon,label,val){
+    return `<div style="background:#f8fafc;border-radius:8px;padding:10px 12px">
+      <div style="font-size:10.5px;color:var(--text-muted);font-weight:600;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:3px">${icon} ${label}</div>
+      <div style="font-size:13px;font-weight:600;color:var(--text-primary)">${val||"—"}</div>
+    </div>`;
+  }
+
+  // ══════════════════════════════════════
+  // SUPPRESSION
+  // ══════════════════════════════════════
+  window.deleteUser = function(id, nom) {
+    document.getElementById("deleteNom").textContent = nom;
+    document.getElementById("confirmDeleteBtn").onclick = async () => {
+      try {
+        await deleteDoc(doc(db,"utilisateurs",id));
+        showToast("Utilisateur supprimé.");
+        closeModal("deleteModal");
+        await loadUsers();
+      } catch(e) { showToast("Erreur : "+e.message,"error"); }
+    };
+    openModal("deleteModal");
+  };
+
+  // ── Utilitaires ──
+  const AV_COLORS=["#3b82f6","#22c55e","#f97316","#a855f7","#ec4899","#14b8a6","#eab308","#ef4444","#06b6d4","#8b5cf6"];
+  function avatarColor(s){let h=0;for(let c of s)h=(h*31+c.charCodeAt(0))&0xffffffff;return AV_COLORS[Math.abs(h)%AV_COLORS.length];}
+  function openModal(id){document.getElementById(id).classList.add("open");}
+  window.closeModal=id=>document.getElementById(id).classList.remove("open");
+  function showLoader(v){document.getElementById("tableLoader").style.display=v?"flex":"none";}
+  function showToast(msg,type="success"){
+    const t=document.getElementById("toast");
+    t.textContent=msg; t.className="toast show "+type;
+    setTimeout(()=>t.classList.remove("show"),3500);
+  }
+
+  window.addEventListener("DOMContentLoaded",()=>{
+    loadUsers();
+    document.getElementById("searchInput").addEventListener("input",applyFilters);
+    ["filterRole","filterStatut"].forEach(id=>document.getElementById(id).addEventListener("change",applyFilters));
+    document.getElementById("pageSizeSelect").addEventListener("change",e=>{pageSize=+e.target.value;currentPage=1;renderTable();});
+    document.querySelectorAll(".modal-overlay").forEach(el=>el.addEventListener("click",e=>{if(e.target===el)el.classList.remove("open");}));
+  });
+</script>
+
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}
+:root{
+  --sidebar-bg:#0f1b2d; --sidebar-hover:#1a2d47;
+  --accent-blue:#2563eb; --accent-green:#16a34a; --accent-orange:#ea580c; --accent-red:#dc2626;
+  --bg:#f1f5f9; --surface:#fff; --border:#e2e8f0;
+  --text-primary:#0f172a; --text-secondary:#64748b; --text-muted:#94a3b8;
+  --status-active:#2563eb; --status-active-bg:#dbeafe;
+  --status-inactive:#64748b; --status-inactive-bg:#f1f5f9;
+}
+body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text-primary);display:flex;min-height:100vh;font-size:14px;}
+
+/* SIDEBAR */
+.sidebar{width:220px;min-width:220px;background:var(--sidebar-bg);display:flex;flex-direction:column;position:fixed;top:0;left:0;height:100vh;z-index:100;overflow-y:auto;}
+.sidebar-logo{padding:20px 18px 16px;display:flex;align-items:center;gap:10px;border-bottom:1px solid rgba(255,255,255,0.07);}
+.logo-icon{width:42px;height:42px;background:linear-gradient(135deg,#f59e0b,#ea580c);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;}
+.logo-text{color:#fff;}.logo-text strong{display:block;font-size:15px;font-weight:700;}.logo-text span{font-size:10px;color:#22c55e;font-weight:600;text-transform:uppercase;letter-spacing:1px;}
+.sidebar-subtitle{padding:10px 18px 14px;font-size:10px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.8px;}
+.nav-item{display:flex;align-items:center;gap:10px;padding:10px 18px;color:#94a3b8;text-decoration:none;font-size:13.5px;font-weight:500;cursor:pointer;transition:background 0.15s,color 0.15s;}
+.nav-item:hover{background:var(--sidebar-hover);color:#e2e8f0;}.nav-item.active{background:var(--accent-blue);color:#fff;}
+.nav-item svg{width:17px;height:17px;flex-shrink:0;}
+.sidebar-footer{margin-top:auto;border-top:1px solid rgba(255,255,255,0.07);}
+.year-selector{margin:12px 14px;background:rgba(255,255,255,0.07);border-radius:8px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;}
+.year-selector .label{font-size:10px;color:#64748b;text-transform:uppercase;}.year-selector .year{font-size:16px;font-weight:700;color:#fff;}
+.logout-btn{display:flex;align-items:center;gap:10px;padding:12px 18px 16px;color:#ef4444;font-size:13px;font-weight:500;cursor:pointer;}
+.logout-btn svg{width:16px;height:16px;}
+
+/* MAIN */
+.main{margin-left:220px;flex:1;display:flex;flex-direction:column;min-height:100vh;}
+.topbar{background:var(--surface);border-bottom:1px solid var(--border);padding:0 28px;height:58px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:50;}
+.topbar-left{display:flex;align-items:center;gap:12px;}.topbar-left button{background:none;border:none;cursor:pointer;color:var(--text-secondary);padding:4px;}
+.topbar-title{font-size:18px;font-weight:700;}.topbar-right{display:flex;align-items:center;gap:14px;}
+.notif-btn{position:relative;background:none;border:none;cursor:pointer;color:var(--text-secondary);padding:6px;}.notif-btn svg{width:22px;height:22px;}
+.notif-badge{position:absolute;top:2px;right:2px;background:#ef4444;color:#fff;font-size:9px;font-weight:700;width:16px;height:16px;border-radius:50%;display:flex;align-items:center;justify-content:center;}
+.user-chip{display:flex;align-items:center;gap:8px;cursor:pointer;padding:4px 10px 4px 4px;border-radius:24px;border:1px solid var(--border);background:#f8fafc;}
+.user-avatar-top{width:32px;height:32px;background:var(--accent-blue);border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:700;}
+.user-name{font-size:12px;font-weight:600;}.user-role{font-size:10px;color:var(--text-muted);}
+
+/* CONTENT */
+.content{padding:24px 28px;flex:1;display:flex;flex-direction:column;gap:20px;}
+
+/* STATS */
+.stat-strip{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;}
+.stat-card{background:var(--surface);border-radius:12px;padding:14px 16px;display:flex;align-items:center;gap:12px;box-shadow:0 1px 3px rgba(0,0,0,0.06);}
+.stat-icon{width:42px;height:42px;border-radius:10px;display:flex;align-items:center;justify-content:center;flex-shrink:0;font-size:20px;}
+.stat-label{font-size:11px;color:var(--text-secondary);font-weight:500;}.stat-value{font-size:22px;font-weight:700;}
+
+/* ROLES GRID */
+.roles-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;}
+.role-card{background:var(--surface);border-radius:12px;padding:14px;text-align:center;box-shadow:0 1px 3px rgba(0,0,0,0.06);border-top:3px solid var(--rc,#2563eb);}
+.role-card-icon{font-size:22px;margin-bottom:6px;}
+.role-card-name{font-size:12px;font-weight:700;color:var(--text-primary);margin-bottom:4px;}
+.role-card-count{font-size:20px;font-weight:800;color:var(--text-primary);}
+.role-card-sub{font-size:10.5px;color:var(--text-muted);}
+
+/* TOOLBAR */
+.toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
+.search-box{display:flex;align-items:center;gap:8px;background:#f8fafc;border:1px solid var(--border);border-radius:8px;padding:8px 12px;flex:1;min-width:180px;max-width:280px;}
+.search-box svg{color:var(--text-muted);width:15px;height:15px;flex-shrink:0;}
+.search-box input{border:none;background:none;outline:none;font-size:13px;color:var(--text-primary);width:100%;font-family:inherit;}
+.search-box input::placeholder{color:var(--text-muted);}
+.filter-select{border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:13px;font-family:inherit;background:#f8fafc;color:var(--text-primary);cursor:pointer;outline:none;}
+.btn-primary{display:flex;align-items:center;gap:6px;background:var(--accent-blue);color:#fff;border:none;border-radius:8px;padding:9px 16px;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;font-family:inherit;transition:background 0.15s;}
+.btn-primary:hover{background:#1d4ed8;}.btn-primary svg{width:15px;height:15px;}
+.btn-secondary{display:flex;align-items:center;gap:6px;background:#f8fafc;color:var(--text-secondary);border:1px solid var(--border);border-radius:8px;padding:8px 14px;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;font-family:inherit;}
+.btn-secondary:hover{background:#f1f5f9;}
+
+/* TABLE */
+.table-card{background:var(--surface);border-radius:12px;box-shadow:0 1px 3px rgba(0,0,0,0.06);overflow:hidden;position:relative;}
+.table-loader{position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(255,255,255,0.8);z-index:10;font-size:13px;color:var(--text-secondary);gap:10px;}
+.spinner{width:20px;height:20px;border:2px solid var(--border);border-top-color:var(--accent-blue);border-radius:50%;animation:spin 0.7s linear infinite;}
+@keyframes spin{to{transform:rotate(360deg);}}
+table{width:100%;border-collapse:collapse;}
+thead th{padding:10px 14px;text-align:left;font-size:11.5px;font-weight:600;color:var(--text-secondary);background:#f8fafc;border-bottom:1px solid var(--border);text-transform:uppercase;letter-spacing:0.4px;}
+tbody tr{border-bottom:1px solid #f1f5f9;transition:background 0.1s;}tbody tr:hover{background:#f8fafc;}
+tbody td{padding:11px 14px;font-size:13px;vertical-align:middle;}
+.user-av{width:34px;height:34px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:#fff;flex-shrink:0;}
+.role-badge{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:99px;font-size:11.5px;font-weight:700;}
+.badge{display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:99px;font-size:11.5px;font-weight:600;}
+.badge-active{background:var(--status-active-bg);color:var(--status-active);}
+.badge-inactive{background:var(--status-inactive-bg);color:var(--status-inactive);}
+.action-btns{display:flex;gap:5px;}
+.action-btn{width:28px;height:28px;border-radius:6px;border:none;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:filter 0.12s;}
+.action-btn svg{width:13px;height:13px;}
+.action-btn.view{background:#dbeafe;color:#2563eb;}.action-btn.edit{background:#fef3c7;color:#d97706;}
+.action-btn.del{background:#fee2e2;color:#dc2626;}.action-btn.reset-pw{background:#f0fdf4;color:#16a34a;}
+.action-btn:hover{filter:brightness(0.88);}
+.table-footer{padding:12px 18px;display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--border);flex-wrap:wrap;gap:10px;}
+.pagination-info{font-size:12px;color:var(--text-secondary);display:flex;align-items:center;gap:8px;}
+.pagination-info select{border:1px solid var(--border);border-radius:6px;padding:3px 6px;font-size:12px;font-family:inherit;}
+.pagination{display:flex;gap:4px;}
+.page-btn{min-width:32px;height:32px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text-secondary);font-size:12px;font-weight:500;cursor:pointer;font-family:inherit;padding:0 8px;transition:all 0.12s;}
+.page-btn:hover:not(:disabled){background:#f1f5f9;}.page-btn.active{background:var(--accent-blue);color:#fff;border-color:var(--accent-blue);}
+.page-btn:disabled{opacity:0.4;cursor:not-allowed;}
+
+/* MODALS */
+.modal-overlay{position:fixed;inset:0;background:rgba(15,27,45,0.55);z-index:200;display:none;align-items:center;justify-content:center;padding:16px;}
+.modal-overlay.open{display:flex;}
+.modal{background:var(--surface);border-radius:16px;box-shadow:0 20px 60px rgba(0,0,0,0.25);width:100%;max-width:580px;max-height:90vh;overflow-y:auto;animation:slideUp 0.22s ease;}
+@keyframes slideUp{from{transform:translateY(20px);opacity:0;}}
+.modal-header{padding:20px 24px 16px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);}
+.modal-title{font-size:16px;font-weight:700;}.modal-close{background:none;border:none;cursor:pointer;color:var(--text-muted);padding:4px;border-radius:6px;}
+.modal-close svg{width:20px;height:20px;}.modal-body{padding:20px 24px;}
+.modal-footer{padding:16px 24px 20px;display:flex;gap:10px;justify-content:flex-end;border-top:1px solid var(--border);}
+.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;}
+.form-group{display:flex;flex-direction:column;gap:5px;}.form-group.full{grid-column:1/-1;}
+.form-label{font-size:12px;font-weight:600;color:var(--text-secondary);}.form-label .req{color:#ef4444;}
+.form-input,.form-select{border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;font-family:inherit;color:var(--text-primary);background:#fff;outline:none;transition:border-color 0.15s;width:100%;}
+.form-input:focus,.form-select:focus{border-color:var(--accent-blue);box-shadow:0 0 0 3px rgba(37,99,235,0.1);}
+.role-preview{background:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:14px;margin-top:4px;}
+.btn-cancel{background:#f8fafc;color:var(--text-secondary);border:1px solid var(--border);border-radius:8px;padding:9px 18px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;}
+.delete-body{padding:24px;text-align:center;}.delete-icon{font-size:40px;margin-bottom:12px;}
+.delete-title{font-size:16px;font-weight:700;margin-bottom:8px;}.delete-desc{font-size:13px;color:var(--text-secondary);line-height:1.5;}
+.delete-footer{padding:0 24px 24px;display:flex;gap:10px;}
+.btn-danger{flex:1;background:#dc2626;color:#fff;border:none;border-radius:8px;padding:10px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;}
+.btn-danger:hover{background:#b91c1c;}
+.toast{position:fixed;bottom:24px;right:24px;background:var(--text-primary);color:#fff;padding:12px 20px;border-radius:10px;font-size:13px;font-weight:500;z-index:999;opacity:0;transform:translateY(12px);transition:all 0.3s;pointer-events:none;}
+.toast.show{opacity:1;transform:translateY(0);}.toast.error{background:#dc2626;}.toast.success{background:#16a34a;}
+.page-footer{text-align:center;padding:14px;font-size:11.5px;color:var(--text-muted);border-top:1px solid var(--border);background:var(--surface);}
+</style>
+</head>
+<body>
+
+<!-- SIDEBAR -->
+<aside class="sidebar">
+  <div class="sidebar-logo">
+    <div class="logo-icon">🏦</div>
+    <div class="logo-text"><strong>APCF</strong><span>Members Manager</span></div>
+  </div>
+  <div class="sidebar-subtitle">Système de gestion des membres</div>
+  <a class="nav-item" href="dashboard.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Tableau de bord</a>
+  <a class="nav-item" href="membres.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Membres</a>
+  <a class="nav-item" href="cotisations.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>Cotisations</a>
+  <a class="nav-item" href="paiements.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>Paiements</a>
+  <a class="nav-item" href="categories.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>Catégories</a>
+  <a class="nav-item" href="statistiques.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>Statistiques</a>
+  <a class="nav-item" href="rapports.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>Rapports</a>
+  <a class="nav-item" href="parametres.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M4.93 4.93a10 10 0 0 0 0 14.14"/></svg>Paramètres</a>
+  <a class="nav-item active" href="utilisateurs.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>Utilisateurs</a>
+  <div class="sidebar-footer">
+    <div class="year-selector">
+      <div><div class="label">Exercice en cours</div><div class="year">2026</div></div>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><polyline points="6 9 12 15 18 9"/></svg>
+    </div>
+    <div class="logout-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>Déconnexion</div>
+  </div>
+</aside>
+
+<!-- MAIN -->
+<div class="main">
+  <header class="topbar">
+    <div class="topbar-left">
+      <button><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg></button>
+      <span class="topbar-title">Utilisateurs</span>
+    </div>
+    <div class="topbar-right">
+      <button class="notif-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span class="notif-badge">3</span></button>
+      <div class="user-chip">
+        <div class="user-avatar-top">AA</div>
+        <div><div class="user-name">Admin APCF</div><div class="user-role">Administrateur</div></div>
+      </div>
+    </div>
+  </header>
+
+  <div class="content">
+
+    <!-- STATS -->
+    <div class="stat-strip">
+      <div class="stat-card"><div class="stat-icon" style="background:#dbeafe">👥</div><div><div class="stat-label">Total utilisateurs</div><div class="stat-value" id="statTotal">—</div></div></div>
+      <div class="stat-card"><div class="stat-icon" style="background:#dcfce7">✅</div><div><div class="stat-label">Actifs</div><div class="stat-value" id="statActifs">—</div></div></div>
+      <div class="stat-card"><div class="stat-icon" style="background:#fee2e2">👑</div><div><div class="stat-label">Administrateurs</div><div class="stat-value" id="statAdmins">—</div></div></div>
+      <div class="stat-card"><div class="stat-icon" style="background:#f1f5f9">🔒</div><div><div class="stat-label">Inactifs</div><div class="stat-value" id="statInactifs">—</div></div></div>
+    </div>
+
+    <!-- RÔLES -->
+    <div class="roles-grid">
+      <div class="role-card" style="--rc:#dc2626"><div class="role-card-icon">👑</div><div class="role-card-name">Administrateur</div><div class="role-card-count" id="countAdmin">—</div><div class="role-card-sub">Accès total</div></div>
+      <div class="role-card" style="--rc:#7c3aed"><div class="role-card-icon">🛡️</div><div class="role-card-name">Modérateur</div><div class="role-card-count" id="countModo">—</div><div class="role-card-sub">Gestion membres</div></div>
+      <div class="role-card" style="--rc:#0891b2"><div class="role-card-icon">💰</div><div class="role-card-name">Trésorier</div><div class="role-card-count" id="countTreso">—</div><div class="role-card-sub">Finances</div></div>
+      <div class="role-card" style="--rc:#16a34a"><div class="role-card-icon">📋</div><div class="role-card-name">Secrétaire</div><div class="role-card-count" id="countSecret">—</div><div class="role-card-sub">Membres & cotis</div></div>
+      <div class="role-card" style="--rc:#64748b"><div class="role-card-icon">👁️</div><div class="role-card-name">Lecteur</div><div class="role-card-count" id="countLecteur">—</div><div class="role-card-sub">Lecture seule</div></div>
+    </div>
+
+    <!-- TOOLBAR -->
+    <div class="toolbar">
+      <div class="search-box">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input id="searchInput" type="text" placeholder="Rechercher un utilisateur…">
+      </div>
+      <select id="filterRole" class="filter-select">
+        <option value="">Tous les rôles</option>
+        <option value="admin">👑 Administrateur</option>
+        <option value="moderateur">🛡️ Modérateur</option>
+        <option value="tresorier">💰 Trésorier</option>
+        <option value="secretaire">📋 Secrétaire</option>
+        <option value="lecteur">👁️ Lecteur</option>
+      </select>
+      <select id="filterStatut" class="filter-select">
+        <option value="">Tous les statuts</option>
+        <option>Actif</option><option>Inactif</option>
+      </select>
+      <button class="btn-primary" onclick="openAddModal()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        Nouvel utilisateur
+      </button>
+    </div>
+
+    <!-- TABLE -->
+    <div class="table-card">
+      <div class="table-loader" id="tableLoader"><div class="spinner"></div> Chargement…</div>
+      <table>
+        <thead>
+          <tr><th>N°</th><th>Utilisateur</th><th>Rôle</th><th>Dernière connexion</th><th>Téléphone</th><th>Statut</th><th>Actions</th></tr>
+        </thead>
+        <tbody id="usersTableBody">
+          <tr><td colspan="7" style="text-align:center;padding:40px;color:var(--text-muted)">
+            <div class="spinner" style="margin:0 auto 8px"></div>Connexion à Firebase…
+          </td></tr>
+        </tbody>
+      </table>
+      <div class="table-footer">
+        <div class="pagination-info">
+          <span id="paginationInfo">—</span> &nbsp;| Afficher
+          <select id="pageSizeSelect"><option value="10">10</option><option value="25">25</option><option value="50">50</option></select> par page
+        </div>
+        <div class="pagination" id="paginationBtns"></div>
+      </div>
+    </div>
+  </div>
+  <footer class="page-footer">© 2026 APCF — Tous droits réservés.</footer>
+</div>
+
+<!-- MODAL AJOUT/MODIFICATION -->
+<div class="modal-overlay" id="userModal">
+  <div class="modal">
+    <div class="modal-header">
+      <span class="modal-title" id="modalTitle">Nouvel utilisateur</span>
+      <button class="modal-close" onclick="closeModal('userModal')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+    </div>
+    <div class="modal-body">
+      <form id="userForm" onsubmit="return false">
+        <div class="form-grid">
+          <div class="form-group">
+            <label class="form-label">Prénom <span class="req">*</span></label>
+            <input id="fieldPrenom" class="form-input" type="text" placeholder="Ex: Kouraogo">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Nom <span class="req">*</span></label>
+            <input id="fieldNom" class="form-input" type="text" placeholder="Ex: Bingamin">
+          </div>
+          <div class="form-group full">
+            <label class="form-label">Email <span class="req">*</span></label>
+            <input id="fieldEmail" class="form-input" type="email" placeholder="utilisateur@apcf.bf">
+          </div>
+          <div class="form-group" id="pwGroup">
+            <label class="form-label">Mot de passe <span class="req">*</span></label>
+            <input id="fieldPw" class="form-input" type="password" placeholder="Min. 6 caractères">
+          </div>
+          <div class="form-group" id="pw2Group">
+            <label class="form-label">Confirmer le mot de passe <span class="req">*</span></label>
+            <input id="fieldPw2" class="form-input" type="password" placeholder="Répéter le mot de passe">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Téléphone</label>
+            <input id="fieldTel" class="form-input" type="tel" placeholder="+226 70 00 00 00">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Statut</label>
+            <select id="fieldStatut" class="form-select"><option value="Actif">Actif</option><option value="Inactif">Inactif</option></select>
+          </div>
+          <div class="form-group full">
+            <label class="form-label">Rôle</label>
+            <select id="fieldRole" class="form-select" onchange="updateRolePreview(this.value)">
+              <option value="admin">👑 Administrateur</option>
+              <option value="moderateur">🛡️ Modérateur</option>
+              <option value="tresorier">💰 Trésorier</option>
+              <option value="secretaire">📋 Secrétaire</option>
+              <option value="lecteur" selected>👁️ Lecteur</option>
+            </select>
+          </div>
+          <div class="form-group full">
+            <label class="form-label">Aperçu des permissions</label>
+            <div class="role-preview" id="rolePreview"></div>
+          </div>
+        </div>
+      </form>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-cancel" onclick="closeModal('userModal')">Annuler</button>
+      <button class="btn-primary" id="saveUserBtn" onclick="saveUser()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/></svg>
+        Enregistrer
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL DÉTAIL -->
+<div class="modal-overlay" id="detailModal">
+  <div class="modal">
+    <div class="modal-header">
+      <span class="modal-title">Profil utilisateur</span>
+      <button class="modal-close" onclick="closeModal('detailModal')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+    </div>
+    <div class="modal-body" id="detailContent"></div>
+  </div>
+</div>
+
+<!-- MODAL SUPPRESSION -->
+<div class="modal-overlay" id="deleteModal">
+  <div class="modal" style="max-width:400px">
+    <div class="delete-body">
+      <div class="delete-icon">🗑️</div>
+      <div class="delete-title">Supprimer cet utilisateur ?</div>
+      <p class="delete-desc">Tu es sur le point de supprimer <strong id="deleteNom"></strong>. Le compte Firebase Auth ne sera pas supprimé automatiquement.</p>
+    </div>
+    <div class="delete-footer">
+      <button class="btn-cancel" style="flex:1" onclick="closeModal('deleteModal')">Annuler</button>
+      <button class="btn-danger" id="confirmDeleteBtn">Supprimer</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+  // Mettre à jour les compteurs par rôle après chargement
+  const _origLoad = window.addEventListener;
+  document.addEventListener("DOMContentLoaded", () => {
+    const interval = setInterval(() => {
+      if (typeof allUsers !== "undefined") {
+        clearInterval(interval);
+      }
+    }, 200);
+  });
+
+  // Patch: mettre à jour les cartes rôles après renderStats
+  const _patch = setInterval(() => {
+    if (window.allUsers) {
+      clearInterval(_patch);
+      const c = (role) => (window.allUsers||[]).filter(u=>u.role===role).length;
+      const upd = () => {
+        ["countAdmin","countModo","countTreso","countSecret","countLecteur"].forEach((id,i)=>{
+          const roles=["admin","moderateur","tresorier","secretaire","lecteur"];
+          const el=document.getElementById(id);
+          if(el) el.textContent=c(roles[i]);
+        });
+      };
+      // Observer pour re-mettre à jour après chaque chargement
+      setInterval(upd, 1000);
+    }
+  }, 500);
+</script>
+</body>
+</html>

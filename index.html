@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>APCF Gestion+ — Connexion</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+
+<script type="module">
+  import { initializeApp }   from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+  import { getFirestore, collection, getDocs, query, where }
+    from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+  import { getAuth, signInWithEmailAndPassword,
+           sendPasswordResetEmail, onAuthStateChanged, signOut }
+    from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+
+  // 🔑 REMPLACE CES VALEURS PAR TES CLÉS FIREBASE
+ const firebaseConfig = {
+    apiKey: "AIzaSyCvPl-j3UE00QghY-68X52LGLS-CAkLHoE",
+    authDomain: "comptabilite-616ad.firebaseapp.com",
+    projectId: "comptabilite-616ad",
+    storageBucket: "comptabilite-616ad.firebasestorage.app",
+    messagingSenderId: "188026509827",
+    appId: "1:188026509827:web:4eccb5a772acb094c64c36"
+  };
+
+  const app  = initializeApp(firebaseConfig);
+  const auth = getAuth(app);
+  const db   = getFirestore(app);
+
+  // ══════════════════════════════════════
+  // VÉRIFIER SI DÉJÀ CONNECTÉ
+  // ══════════════════════════════════════
+  onAuthStateChanged(auth, user => {
+    if (user) {
+      // Déjà connecté → rediriger vers le dashboard
+      window.location.href = "dashboard.html";
+    }
+  });
+
+  // ══════════════════════════════════════
+  // CONNEXION
+  // ══════════════════════════════════════
+  window.doLogin = async function(e) {
+    e?.preventDefault();
+    const email = document.getElementById("fieldEmail").value.trim();
+    const pw    = document.getElementById("fieldPw").value;
+    const btn   = document.getElementById("loginBtn");
+
+    if (!email || !pw) {
+      showError("Veuillez remplir tous les champs.");
+      return;
+    }
+
+    btn.disabled = true;
+    btn.innerHTML = `<div class="btn-spinner"></div> Connexion en cours…`;
+    hideError();
+
+    try {
+      const cred = await signInWithEmailAndPassword(auth, email, pw);
+
+      // Récupérer les infos utilisateur depuis Firestore
+      const snap = await getDocs(query(
+        collection(db, "utilisateurs"),
+        where("uid", "==", cred.user.uid)
+      ));
+
+      if (!snap.empty) {
+        const userData = snap.docs[0].data();
+        if (userData.statut === "Inactif") {
+          await signOut(auth);
+          showError("Votre compte est désactivé. Contactez l'administrateur.");
+          btn.disabled = false;
+          btn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg> Se connecter`;
+          return;
+        }
+        // Sauvegarder les infos en session
+        sessionStorage.setItem("apcf_user", JSON.stringify({
+          uid:    cred.user.uid,
+          nom:    userData.nom,
+          prenom: userData.prenom,
+          email:  userData.email,
+          role:   userData.role,
+        }));
+      }
+
+      // Afficher animation de succès
+      showSuccess();
+      setTimeout(() => { window.location.href = "dashboard.html"; }, 1200);
+
+    } catch(err) {
+      const msg =
+        err.code === "auth/user-not-found"    ? "Aucun compte trouvé avec cet email." :
+        err.code === "auth/wrong-password"    ? "Mot de passe incorrect." :
+        err.code === "auth/invalid-email"     ? "Format d'email invalide." :
+        err.code === "auth/too-many-requests" ? "Trop de tentatives. Réessayez dans quelques minutes." :
+        err.code === "auth/invalid-credential"? "Email ou mot de passe incorrect." :
+        "Erreur de connexion. Vérifiez vos informations.";
+      showError(msg);
+      btn.disabled = false;
+      btn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg> Se connecter`;
+    }
+  };
+
+  // ══════════════════════════════════════
+  // MOT DE PASSE OUBLIÉ
+  // ══════════════════════════════════════
+  window.doReset = async function() {
+    const email = document.getElementById("resetEmail").value.trim();
+    if (!email) { showResetError("Veuillez entrer votre email."); return; }
+    const btn = document.getElementById("resetBtn");
+    btn.disabled = true; btn.textContent = "Envoi…";
+    try {
+      await sendPasswordResetEmail(auth, email);
+      document.getElementById("resetSuccess").style.display = "flex";
+      document.getElementById("resetForm").style.display    = "none";
+    } catch(e) {
+      showResetError(e.code === "auth/user-not-found" ? "Aucun compte trouvé avec cet email." : "Erreur d'envoi.");
+    }
+    btn.disabled = false; btn.textContent = "Envoyer le lien";
+  };
+
+  // ── Utilitaires UI ──
+  function showError(msg) {
+    const el = document.getElementById("loginError");
+    el.textContent = msg; el.style.display = "flex";
+    document.getElementById("fieldEmail").classList.add("input-error");
+    document.getElementById("fieldPw").classList.add("input-error");
+  }
+  function hideError() {
+    document.getElementById("loginError").style.display = "none";
+    document.getElementById("fieldEmail").classList.remove("input-error");
+    document.getElementById("fieldPw").classList.remove("input-error");
+  }
+  function showSuccess() {
+    document.getElementById("loginCard").style.display   = "none";
+    document.getElementById("successCard").style.display = "flex";
+  }
+  function showResetError(msg) {
+    const el = document.getElementById("resetError");
+    el.textContent = msg; el.style.display = "block";
+  }
+
+  window.openResetModal = () => document.getElementById("resetModal").classList.add("open");
+  window.closeResetModal= () => {
+    document.getElementById("resetModal").classList.remove("open");
+    document.getElementById("resetForm").style.display    = "flex";
+    document.getElementById("resetSuccess").style.display = "none";
+    document.getElementById("resetEmail").value = "";
+    document.getElementById("resetError").style.display = "none";
+  };
+
+  window.togglePw = function() {
+    const input = document.getElementById("fieldPw");
+    const icon  = document.getElementById("eyeIcon");
+    if (input.type === "password") {
+      input.type = "text";
+      icon.innerHTML = `<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/>`;
+    } else {
+      input.type = "password";
+      icon.innerHTML = `<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>`;
+    }
+  };
+
+  window.addEventListener("DOMContentLoaded", () => {
+    document.getElementById("loginForm").addEventListener("submit", doLogin);
+    // Fermer modal en cliquant dehors
+    document.getElementById("resetModal").addEventListener("click", e => {
+      if (e.target === document.getElementById("resetModal")) closeResetModal();
+    });
+    // Effacer erreur à la frappe
+    ["fieldEmail","fieldPw"].forEach(id => {
+      document.getElementById(id)?.addEventListener("input", hideError);
+    });
+  });
+</script>
+
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}
+:root{
+  --accent-blue:#2563eb; --accent-dark:#0f1b2d;
+  --bg:#f1f5f9; --surface:#fff; --border:#e2e8f0;
+  --text-primary:#0f172a; --text-secondary:#64748b; --text-muted:#94a3b8;
+  --error:#dc2626; --error-bg:#fee2e2; --success:#16a34a;
+}
+body{
+  font-family:'Inter',sans-serif;
+  background:var(--accent-dark);
+  min-height:100vh;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  padding:16px;
+  position:relative;
+  overflow:hidden;
+}
+
+/* BACKGROUND DÉCORATIF */
+.bg-blob{position:absolute;border-radius:50%;filter:blur(80px);opacity:0.15;pointer-events:none;}
+.bg-blob-1{width:500px;height:500px;background:#2563eb;top:-150px;left:-150px;}
+.bg-blob-2{width:400px;height:400px;background:#7c3aed;bottom:-100px;right:-100px;}
+.bg-blob-3{width:300px;height:300px;background:#0891b2;top:50%;left:50%;transform:translate(-50%,-50%);}
+
+.bg-grid{
+  position:absolute;inset:0;
+  background-image:linear-gradient(rgba(255,255,255,0.03) 1px,transparent 1px),
+    linear-gradient(90deg,rgba(255,255,255,0.03) 1px,transparent 1px);
+  background-size:40px 40px;
+  pointer-events:none;
+}
+
+/* CONTAINER */
+.login-container{
+  width:100%;max-width:440px;
+  position:relative;z-index:10;
+}
+
+/* LOGO */
+.login-logo{
+  display:flex;align-items:center;justify-content:center;gap:12px;
+  margin-bottom:32px;
+}
+.login-logo-icon{
+  width:52px;height:52px;
+  background:linear-gradient(135deg,#f59e0b,#ea580c);
+  border-radius:14px;
+  display:flex;align-items:center;justify-content:center;
+  font-size:24px;
+  box-shadow:0 8px 24px rgba(234,88,12,0.4);
+}
+.login-logo-text{color:#fff;}
+.login-logo-text strong{display:block;font-size:22px;font-weight:800;letter-spacing:0.5px;}
+.login-logo-text span{font-size:11px;color:#22c55e;font-weight:600;text-transform:uppercase;letter-spacing:1.5px;}
+
+/* CARD */
+.login-card{
+  background:rgba(255,255,255,0.97);
+  backdrop-filter:blur(20px);
+  border-radius:20px;
+  padding:36px;
+  box-shadow:0 24px 64px rgba(0,0,0,0.4);
+  border:1px solid rgba(255,255,255,0.2);
+}
+.login-title{font-size:22px;font-weight:800;color:var(--text-primary);margin-bottom:4px;}
+.login-subtitle{font-size:13.5px;color:var(--text-secondary);margin-bottom:28px;}
+
+/* FORM */
+.form-group{display:flex;flex-direction:column;gap:5px;margin-bottom:16px;}
+.form-label{font-size:12.5px;font-weight:600;color:var(--text-secondary);}
+.input-wrap{position:relative;}
+.form-input{
+  width:100%;border:1.5px solid var(--border);border-radius:10px;
+  padding:11px 44px 11px 14px;font-size:14px;font-family:inherit;
+  color:var(--text-primary);background:#fff;outline:none;
+  transition:border-color 0.2s,box-shadow 0.2s;
+}
+.form-input:focus{border-color:var(--accent-blue);box-shadow:0 0 0 3px rgba(37,99,235,0.12);}
+.form-input.input-error{border-color:var(--error);background:#fff5f5;}
+.form-input.input-error:focus{box-shadow:0 0 0 3px rgba(220,38,38,0.12);}
+.input-icon{position:absolute;right:0;top:0;bottom:0;width:42px;display:flex;align-items:center;justify-content:center;color:var(--text-muted);}
+.eye-btn{position:absolute;right:0;top:0;bottom:0;width:42px;display:flex;align-items:center;justify-content:center;background:none;border:none;cursor:pointer;color:var(--text-muted);border-radius:0 10px 10px 0;}
+.eye-btn:hover{color:var(--text-secondary);}
+.eye-btn svg{width:17px;height:17px;}
+
+/* ERROR */
+.error-box{
+  display:none;align-items:center;gap:8px;
+  background:#fff5f5;border:1px solid #fecaca;border-radius:8px;
+  padding:10px 12px;font-size:12.5px;color:var(--error);
+  margin-bottom:16px;
+}
+.error-box svg{width:15px;height:15px;flex-shrink:0;}
+
+/* FORGOT */
+.forgot-link{
+  font-size:12.5px;color:var(--accent-blue);font-weight:600;
+  cursor:pointer;text-align:right;display:block;margin-top:-8px;margin-bottom:20px;
+  text-decoration:none;
+}
+.forgot-link:hover{text-decoration:underline;}
+
+/* BTN */
+.btn-login{
+  width:100%;padding:13px;
+  background:linear-gradient(135deg,#2563eb,#1d4ed8);
+  color:#fff;border:none;border-radius:10px;
+  font-size:14px;font-weight:700;
+  cursor:pointer;font-family:inherit;
+  display:flex;align-items:center;justify-content:center;gap:8px;
+  transition:opacity 0.15s,transform 0.1s;
+  box-shadow:0 4px 14px rgba(37,99,235,0.4);
+}
+.btn-login:hover:not(:disabled){opacity:0.92;transform:translateY(-1px);}
+.btn-login:active{transform:translateY(0);}
+.btn-login:disabled{opacity:0.7;cursor:not-allowed;transform:none;}
+.btn-spinner{width:16px;height:16px;border:2px solid rgba(255,255,255,0.4);border-top-color:#fff;border-radius:50%;animation:spin 0.7s linear infinite;flex-shrink:0;}
+@keyframes spin{to{transform:rotate(360deg);}}
+
+/* DIVIDER */
+.divider{display:flex;align-items:center;gap:12px;margin:20px 0;color:var(--text-muted);font-size:12px;}
+.divider::before,.divider::after{content:"";flex:1;height:1px;background:var(--border);}
+
+/* INFO */
+.login-info{
+  background:#f8fafc;border:1px solid var(--border);border-radius:10px;
+  padding:12px 14px;display:flex;gap:10px;align-items:flex-start;
+  font-size:12px;color:var(--text-secondary);margin-top:20px;
+}
+.login-info svg{width:15px;height:15px;flex-shrink:0;margin-top:1px;color:var(--accent-blue);}
+
+/* SUCCESS CARD */
+.success-card{
+  display:none;flex-direction:column;align-items:center;justify-content:center;
+  padding:48px 36px;text-align:center;
+}
+.success-icon{
+  width:72px;height:72px;background:linear-gradient(135deg,#16a34a,#22c55e);
+  border-radius:50%;display:flex;align-items:center;justify-content:center;
+  font-size:32px;margin-bottom:20px;
+  animation:popIn 0.4s cubic-bezier(0.175,0.885,0.32,1.275);
+  box-shadow:0 8px 24px rgba(22,163,74,0.4);
+}
+@keyframes popIn{from{transform:scale(0);opacity:0;}to{transform:scale(1);opacity:1;}}
+.success-title{font-size:20px;font-weight:800;color:var(--text-primary);margin-bottom:8px;}
+.success-sub{font-size:13.5px;color:var(--text-secondary);}
+.success-loader{width:40px;height:4px;background:#e2e8f0;border-radius:99px;overflow:hidden;margin-top:20px;}
+.success-loader-fill{height:100%;background:linear-gradient(90deg,#16a34a,#22c55e);border-radius:99px;animation:loading 1.2s ease forwards;}
+@keyframes loading{from{width:0}to{width:100%}}
+
+/* FOOTER */
+.login-footer{text-align:center;margin-top:24px;font-size:11.5px;color:rgba(255,255,255,0.4);}
+
+/* MODAL MOT DE PASSE OUBLIÉ */
+.modal-overlay{position:fixed;inset:0;background:rgba(15,27,45,0.7);z-index:200;display:none;align-items:center;justify-content:center;padding:16px;backdrop-filter:blur(4px);}
+.modal-overlay.open{display:flex;}
+.modal{background:#fff;border-radius:18px;box-shadow:0 24px 64px rgba(0,0,0,0.3);width:100%;max-width:400px;animation:slideUp 0.25s ease;}
+@keyframes slideUp{from{transform:translateY(24px);opacity:0;}}
+.modal-header{padding:22px 24px 16px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);}
+.modal-title{font-size:16px;font-weight:700;}
+.modal-close{background:none;border:none;cursor:pointer;color:var(--text-muted);padding:4px;border-radius:6px;}
+.modal-close svg{width:20px;height:20px;}
+.modal-body{padding:20px 24px 24px;}
+.modal-desc{font-size:13px;color:var(--text-secondary);margin-bottom:16px;line-height:1.6;}
+.reset-success{display:none;flex-direction:column;align-items:center;text-align:center;padding:8px 0;}
+.reset-success-icon{font-size:40px;margin-bottom:12px;}
+.reset-success-title{font-size:15px;font-weight:700;margin-bottom:6px;}
+.reset-success-sub{font-size:12.5px;color:var(--text-secondary);}
+.btn-reset{
+  width:100%;padding:11px;background:var(--accent-blue);color:#fff;
+  border:none;border-radius:10px;font-size:13.5px;font-weight:700;
+  cursor:pointer;font-family:inherit;margin-top:12px;
+  transition:background 0.15s;
+}
+.btn-reset:hover{background:#1d4ed8;}
+.btn-reset:disabled{opacity:0.7;cursor:not-allowed;}
+.reset-error{display:none;font-size:12px;color:var(--error);margin-top:6px;}
+.reset-form{display:flex;flex-direction:column;}
+</style>
+</head>
+<body>
+
+<!-- DÉCORS BACKGROUND -->
+<div class="bg-blob bg-blob-1"></div>
+<div class="bg-blob bg-blob-2"></div>
+<div class="bg-blob bg-blob-3"></div>
+<div class="bg-grid"></div>
+
+<!-- LOGIN CONTAINER -->
+<div class="login-container">
+
+  <!-- LOGO -->
+  <div class="login-logo">
+    <div class="login-logo-icon">🏦</div>
+    <div class="login-logo-text">
+      <strong>APCF</strong>
+      <span>Members Manager</span>
+    </div>
+  </div>
+
+  <!-- CARD CONNEXION -->
+  <div class="login-card" id="loginCard">
+    <div class="login-title">Bon retour 👋</div>
+    <div class="login-subtitle">Connecte-toi à ton espace de gestion</div>
+
+    <!-- ERREUR -->
+    <div class="error-box" id="loginError">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+      <span></span>
+    </div>
+
+    <form id="loginForm">
+      <!-- EMAIL -->
+      <div class="form-group">
+        <label class="form-label">Adresse email</label>
+        <div class="input-wrap">
+          <input id="fieldEmail" class="form-input" type="email"
+            placeholder="votre@email.com" autocomplete="email" required>
+          <div class="input-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
+              <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/>
+              <polyline points="22,6 12,13 2,6"/>
+            </svg>
+          </div>
+        </div>
+      </div>
+
+      <!-- MOT DE PASSE -->
+      <div class="form-group">
+        <label class="form-label">Mot de passe</label>
+        <div class="input-wrap">
+          <input id="fieldPw" class="form-input" type="password"
+            placeholder="••••••••" autocomplete="current-password" required>
+          <button type="button" class="eye-btn" onclick="togglePw()">
+            <svg id="eyeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- MOT DE PASSE OUBLIÉ -->
+      <a class="forgot-link" onclick="openResetModal()">Mot de passe oublié ?</a>
+
+      <!-- BTN CONNEXION -->
+      <button type="submit" class="btn-login" id="loginBtn">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
+          <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>
+          <polyline points="10 17 15 12 10 7"/>
+          <line x1="15" y1="12" x2="3" y2="12"/>
+        </svg>
+        Se connecter
+      </button>
+    </form>
+
+    <!-- INFO -->
+    <div class="login-info">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <circle cx="12" cy="12" r="10"/>
+        <line x1="12" y1="8" x2="12" y2="12"/>
+        <line x1="12" y1="16" x2="12.01" y2="16"/>
+      </svg>
+      <div>Accès réservé aux membres autorisés de l'APCF. En cas de problème, contactez l'administrateur.</div>
+    </div>
+  </div>
+
+  <!-- CARD SUCCÈS -->
+  <div class="login-card success-card" id="successCard">
+    <div class="success-icon">✓</div>
+    <div class="success-title">Connexion réussie !</div>
+    <div class="success-sub">Redirection vers le tableau de bord…</div>
+    <div class="success-loader"><div class="success-loader-fill"></div></div>
+  </div>
+
+  <!-- FOOTER -->
+  <div class="login-footer">© 2026 APCF Gestion+ — Tous droits réservés</div>
+</div>
+
+<!-- MODAL MOT DE PASSE OUBLIÉ -->
+<div class="modal-overlay" id="resetModal">
+  <div class="modal">
+    <div class="modal-header">
+      <span class="modal-title">🔑 Mot de passe oublié</span>
+      <button class="modal-close" onclick="closeResetModal()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="reset-form" id="resetForm">
+        <p class="modal-desc">Entre ton adresse email et nous t'enverrons un lien pour réinitialiser ton mot de passe.</p>
+        <div class="form-group" style="margin-bottom:4px">
+          <label class="form-label">Email</label>
+          <input id="resetEmail" class="form-input" type="email" placeholder="votre@email.com">
+        </div>
+        <div class="reset-error" id="resetError"></div>
+        <button class="btn-reset" id="resetBtn" onclick="doReset()">Envoyer le lien</button>
+      </div>
+      <div class="reset-success" id="resetSuccess">
+        <div class="reset-success-icon">📧</div>
+        <div class="reset-success-title">Email envoyé !</div>
+        <div class="reset-success-sub">Vérifie ta boîte mail et clique sur le lien pour réinitialiser ton mot de passe. Pense à vérifier les spams.</div>
+        <button class="btn-reset" onclick="closeResetModal()" style="margin-top:16px">Fermer</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+</body>
+</html>

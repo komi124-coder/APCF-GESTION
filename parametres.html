@@ -1,0 +1,726 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>APCF Gestion+ — Paramètres</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+  import {
+    getFirestore, doc, getDoc, setDoc, serverTimestamp
+  } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+  // 🔑 REMPLACE CES VALEURS PAR TES CLÉS FIREBASE
+const firebaseConfig = {
+    apiKey: "AIzaSyCvPl-j3UE00QghY-68X52LGLS-CAkLHoE",
+    authDomain: "comptabilite-616ad.firebaseapp.com",
+    projectId: "comptabilite-616ad",
+    storageBucket: "comptabilite-616ad.firebasestorage.app",
+    messagingSenderId: "188026509827",
+    appId: "1:188026509827:web:4eccb5a772acb094c64c36"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const db  = getFirestore(app);
+  const SETTINGS_DOC = "parametres/config";
+
+  // ══════════════════════════════════════
+  // CHARGEMENT
+  // ══════════════════════════════════════
+  async function loadSettings() {
+    showLoader(true);
+    try {
+      const snap = await getDoc(doc(db, "parametres", "config"));
+      if (snap.exists()) {
+        const d = snap.data();
+        // Association
+        setVal("fNomAssoc",       d.nomAssoc||"");
+        setVal("fSigleAssoc",     d.sigleAssoc||"");
+        setVal("fAdresseAssoc",   d.adresseAssoc||"");
+        setVal("fTelAssoc",       d.telAssoc||"");
+        setVal("fEmailAssoc",     d.emailAssoc||"");
+        setVal("fSiteAssoc",      d.siteAssoc||"");
+        setVal("fDescAssoc",      d.descAssoc||"");
+        setVal("fDateCreation",   d.dateCreation||"");
+        // Cotisations
+        setVal("fMontantDef",     d.montantCotisDef||"");
+        setVal("fJourEcheance",   d.jourEcheance||"5");
+        setVal("fDelaiRetard",    d.delaiRetard||"7");
+        setVal("fExercice",       d.exerciceCourant||new Date().getFullYear());
+        setCheck("fCotisOblig",   d.cotisObligatoire);
+        setCheck("fRappelAuto",   d.rappelAuto);
+        // Notifications
+        setCheck("fNotifEmail",   d.notifEmail);
+        setCheck("fNotifSMS",     d.notifSMS);
+        setCheck("fNotifRetard",  d.notifRetard);
+        setCheck("fNotifPaiement",d.notifPaiement);
+        setCheck("fNotifInscrit", d.notifInscrit);
+        setVal("fEmailNotif",     d.emailNotif||"");
+        // Apparence
+        setVal("fTheme",          d.theme||"light");
+        setVal("fLangue",         d.langue||"fr");
+        setVal("fDevise",         d.devise||"FCFA");
+        setVal("fFormatDate",     d.formatDate||"DD/MM/YYYY");
+        // Sécurité
+        setVal("fSessionTimeout", d.sessionTimeout||"30");
+        setCheck("fDouble2FA",    d.double2FA);
+        setCheck("fLogAudit",     d.logAudit);
+      }
+    } catch(e) { showToast("Erreur de chargement : "+e.message,"error"); }
+    showLoader(false);
+  }
+
+  function setVal(id, val)   { const el=document.getElementById(id); if(el) el.value=val; }
+  function setCheck(id, val) { const el=document.getElementById(id); if(el) el.checked=!!val; }
+  function getVal(id)        { return document.getElementById(id)?.value?.trim()||""; }
+  function getCheck(id)      { return document.getElementById(id)?.checked||false; }
+
+  // ══════════════════════════════════════
+  // SAUVEGARDE
+  // ══════════════════════════════════════
+  window.saveSettings = async function(section) {
+    const btn = document.getElementById("btn_"+section);
+    if(btn){ btn.disabled=true; btn.textContent="Enregistrement…"; }
+
+    let data = {};
+    if (section==="association") {
+      data = {
+        nomAssoc:      getVal("fNomAssoc"),
+        sigleAssoc:    getVal("fSigleAssoc"),
+        adresseAssoc:  getVal("fAdresseAssoc"),
+        telAssoc:      getVal("fTelAssoc"),
+        emailAssoc:    getVal("fEmailAssoc"),
+        siteAssoc:     getVal("fSiteAssoc"),
+        descAssoc:     getVal("fDescAssoc"),
+        dateCreation:  getVal("fDateCreation"),
+      };
+      // Mettre à jour le nom affiché dans la sidebar
+      const nom = data.nomAssoc || data.sigleAssoc;
+      document.querySelectorAll(".assoc-name").forEach(el=>el.textContent=nom||"APCF");
+      localStorage.setItem("apcf_nom_assoc", nom||"APCF");
+    }
+    else if (section==="cotisations") {
+      data = {
+        montantCotisDef:  Number(getVal("fMontantDef"))||0,
+        jourEcheance:     Number(getVal("fJourEcheance"))||5,
+        delaiRetard:      Number(getVal("fDelaiRetard"))||7,
+        exerciceCourant:  Number(getVal("fExercice"))||new Date().getFullYear(),
+        cotisObligatoire: getCheck("fCotisOblig"),
+        rappelAuto:       getCheck("fRappelAuto"),
+      };
+    }
+    else if (section==="notifications") {
+      data = {
+        notifEmail:    getCheck("fNotifEmail"),
+        notifSMS:      getCheck("fNotifSMS"),
+        notifRetard:   getCheck("fNotifRetard"),
+        notifPaiement: getCheck("fNotifPaiement"),
+        notifInscrit:  getCheck("fNotifInscrit"),
+        emailNotif:    getVal("fEmailNotif"),
+      };
+    }
+    else if (section==="apparence") {
+      data = {
+        theme:      getVal("fTheme"),
+        langue:     getVal("fLangue"),
+        devise:     getVal("fDevise"),
+        formatDate: getVal("fFormatDate"),
+      };
+    }
+    else if (section==="securite") {
+      data = {
+        sessionTimeout: Number(getVal("fSessionTimeout"))||30,
+        double2FA:      getCheck("fDouble2FA"),
+        logAudit:       getCheck("fLogAudit"),
+      };
+    }
+
+    try {
+      await setDoc(doc(db,"parametres","config"), { ...data, updatedAt: serverTimestamp() }, { merge:true });
+      showToast("Paramètres enregistrés !");
+    } catch(e) { showToast("Erreur : "+e.message,"error"); }
+
+    if(btn){ btn.disabled=false; btn.textContent="Enregistrer"; }
+  };
+
+  // ══════════════════════════════════════
+  // RÉINITIALISATION
+  // ══════════════════════════════════════
+  window.confirmReset = function() { openModal("resetModal"); };
+  window.doReset = async function() {
+    try {
+      await setDoc(doc(db,"parametres","config"),{resetAt:serverTimestamp()});
+      showToast("Paramètres réinitialisés !");
+      closeModal("resetModal");
+      await loadSettings();
+    } catch(e) { showToast("Erreur : "+e.message,"error"); }
+  };
+
+  // ── Utilitaires ──
+  function showLoader(v){ document.getElementById("pageLoader").style.display=v?"flex":"none"; }
+  function openModal(id){ document.getElementById(id).classList.add("open"); }
+  window.closeModal=id=>document.getElementById(id).classList.remove("open");
+  function showToast(msg,type="success"){
+    const t=document.getElementById("toast");
+    t.textContent=msg; t.className="toast show "+type;
+    setTimeout(()=>t.classList.remove("show"),3500);
+  }
+
+  // Navigation entre sections
+  window.showSection = function(id) {
+    document.querySelectorAll(".param-section").forEach(s=>s.classList.remove("active"));
+    document.querySelectorAll(".param-nav-item").forEach(n=>n.classList.remove("active"));
+    document.getElementById("section_"+id)?.classList.add("active");
+    document.getElementById("nav_"+id)?.classList.add("active");
+  };
+
+  window.addEventListener("DOMContentLoaded", () => {
+    loadSettings();
+    showSection("association");
+    document.querySelectorAll(".modal-overlay").forEach(el=>
+      el.addEventListener("click",e=>{ if(e.target===el) el.classList.remove("open"); }));
+  });
+</script>
+
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}
+:root{
+  --sidebar-bg:#0f1b2d; --sidebar-hover:#1a2d47;
+  --accent-blue:#2563eb; --accent-green:#16a34a; --accent-orange:#ea580c; --accent-red:#dc2626;
+  --bg:#f1f5f9; --surface:#fff; --border:#e2e8f0;
+  --text-primary:#0f172a; --text-secondary:#64748b; --text-muted:#94a3b8;
+}
+body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text-primary);display:flex;min-height:100vh;font-size:14px;}
+
+/* SIDEBAR */
+.sidebar{width:220px;min-width:220px;background:var(--sidebar-bg);display:flex;flex-direction:column;position:fixed;top:0;left:0;height:100vh;z-index:100;overflow-y:auto;}
+.sidebar-logo{padding:20px 18px 16px;display:flex;align-items:center;gap:10px;border-bottom:1px solid rgba(255,255,255,0.07);}
+.logo-icon{width:42px;height:42px;background:linear-gradient(135deg,#f59e0b,#ea580c);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;}
+.logo-text{color:#fff;}.logo-text strong{display:block;font-size:15px;font-weight:700;}.logo-text span{font-size:10px;color:#22c55e;font-weight:600;text-transform:uppercase;letter-spacing:1px;}
+.sidebar-subtitle{padding:10px 18px 14px;font-size:10px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.8px;}
+.nav-item{display:flex;align-items:center;gap:10px;padding:10px 18px;color:#94a3b8;text-decoration:none;font-size:13.5px;font-weight:500;cursor:pointer;transition:background 0.15s,color 0.15s;}
+.nav-item:hover{background:var(--sidebar-hover);color:#e2e8f0;}.nav-item.active{background:var(--accent-blue);color:#fff;}
+.nav-item svg{width:17px;height:17px;flex-shrink:0;}
+.sidebar-footer{margin-top:auto;border-top:1px solid rgba(255,255,255,0.07);}
+.year-selector{margin:12px 14px;background:rgba(255,255,255,0.07);border-radius:8px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;}
+.year-selector .label{font-size:10px;color:#64748b;text-transform:uppercase;}.year-selector .year{font-size:16px;font-weight:700;color:#fff;}
+.logout-btn{display:flex;align-items:center;gap:10px;padding:12px 18px 16px;color:#ef4444;font-size:13px;font-weight:500;cursor:pointer;}
+.logout-btn svg{width:16px;height:16px;}
+
+/* MAIN */
+.main{margin-left:220px;flex:1;display:flex;flex-direction:column;min-height:100vh;}
+.topbar{background:var(--surface);border-bottom:1px solid var(--border);padding:0 28px;height:58px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:50;}
+.topbar-left{display:flex;align-items:center;gap:12px;}.topbar-left button{background:none;border:none;cursor:pointer;color:var(--text-secondary);padding:4px;}
+.topbar-title{font-size:18px;font-weight:700;}.topbar-right{display:flex;align-items:center;gap:14px;}
+.notif-btn{position:relative;background:none;border:none;cursor:pointer;color:var(--text-secondary);padding:6px;}.notif-btn svg{width:22px;height:22px;}
+.notif-badge{position:absolute;top:2px;right:2px;background:#ef4444;color:#fff;font-size:9px;font-weight:700;width:16px;height:16px;border-radius:50%;display:flex;align-items:center;justify-content:center;}
+.user-chip{display:flex;align-items:center;gap:8px;cursor:pointer;padding:4px 10px 4px 4px;border-radius:24px;border:1px solid var(--border);background:#f8fafc;}
+.user-avatar-top{width:32px;height:32px;background:var(--accent-blue);border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:700;}
+.user-name{font-size:12px;font-weight:600;}.user-role{font-size:10px;color:var(--text-muted);}
+
+/* CONTENT */
+.content{padding:24px 28px;flex:1;display:flex;gap:22px;}
+
+/* PARAM LAYOUT */
+.param-nav{width:220px;min-width:220px;display:flex;flex-direction:column;gap:4px;}
+.param-nav-item{display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:10px;cursor:pointer;font-size:13.5px;font-weight:500;color:var(--text-secondary);transition:background 0.15s,color 0.15s;border:none;background:none;font-family:inherit;text-align:left;width:100%;}
+.param-nav-item:hover{background:#f1f5f9;color:var(--text-primary);}
+.param-nav-item.active{background:var(--accent-blue);color:#fff;}
+.param-nav-item .nav-icon{font-size:18px;flex-shrink:0;}
+.param-nav-sep{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.8px;color:var(--text-muted);padding:10px 14px 4px;margin-top:4px;}
+
+.param-content{flex:1;display:flex;flex-direction:column;gap:0;}
+.param-section{display:none;}
+.param-section.active{display:flex;flex-direction:column;gap:18px;}
+
+/* SECTION CARD */
+.settings-card{background:var(--surface);border-radius:14px;box-shadow:0 1px 4px rgba(0,0,0,0.07);overflow:hidden;}
+.settings-card-header{padding:16px 22px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:12px;}
+.settings-card-icon{font-size:20px;}
+.settings-card-title{font-size:14px;font-weight:700;color:var(--text-primary);}
+.settings-card-sub{font-size:12px;color:var(--text-muted);margin-top:1px;}
+.settings-card-body{padding:20px 22px;display:flex;flex-direction:column;gap:16px;}
+.settings-card-footer{padding:14px 22px;border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:10px;background:#f8fafc;}
+
+/* FORM ELEMENTS */
+.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;}
+.form-grid.cols3{grid-template-columns:1fr 1fr 1fr;}
+.form-group{display:flex;flex-direction:column;gap:5px;}
+.form-group.full{grid-column:1/-1;}
+.form-label{font-size:12px;font-weight:600;color:var(--text-secondary);}
+.form-sublabel{font-size:11px;color:var(--text-muted);margin-top:1px;}
+.form-input,.form-select,.form-textarea{border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;font-family:inherit;color:var(--text-primary);background:#fff;outline:none;transition:border-color 0.15s;width:100%;}
+.form-input:focus,.form-select:focus,.form-textarea:focus{border-color:var(--accent-blue);box-shadow:0 0 0 3px rgba(37,99,235,0.1);}
+.form-textarea{resize:vertical;min-height:80px;}
+
+/* TOGGLE ROW */
+.toggle-row{display:flex;align-items:center;justify-content:space-between;padding:12px 0;border-bottom:1px solid #f1f5f9;}
+.toggle-row:last-child{border-bottom:none;}
+.toggle-info .toggle-label{font-size:13px;font-weight:500;color:var(--text-primary);}
+.toggle-info .toggle-sub{font-size:11.5px;color:var(--text-muted);margin-top:2px;}
+.toggle{position:relative;width:40px;height:22px;flex-shrink:0;}
+.toggle input{opacity:0;width:0;height:0;}
+.toggle-slider{position:absolute;inset:0;background:#cbd5e1;border-radius:99px;cursor:pointer;transition:background 0.2s;}
+.toggle-slider:before{content:"";position:absolute;width:16px;height:16px;left:3px;top:3px;background:#fff;border-radius:50%;transition:transform 0.2s;box-shadow:0 1px 3px rgba(0,0,0,0.2);}
+.toggle input:checked+.toggle-slider{background:var(--accent-blue);}
+.toggle input:checked+.toggle-slider:before{transform:translateX(18px);}
+
+/* DANGER ZONE */
+.danger-zone{background:#fff5f5;border:1px solid #fecaca;border-radius:14px;padding:20px 22px;}
+.danger-title{font-size:14px;font-weight:700;color:#dc2626;margin-bottom:4px;}
+.danger-desc{font-size:12.5px;color:#9f1239;margin-bottom:14px;line-height:1.5;}
+
+/* BTNS */
+.btn-primary{display:flex;align-items:center;gap:6px;background:var(--accent-blue);color:#fff;border:none;border-radius:8px;padding:9px 18px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;transition:background 0.15s;}
+.btn-primary:hover{background:#1d4ed8;}
+.btn-primary svg{width:15px;height:15px;}
+.btn-danger{display:flex;align-items:center;gap:6px;background:#dc2626;color:#fff;border:none;border-radius:8px;padding:9px 18px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;}
+.btn-danger:hover{background:#b91c1c;}
+.btn-cancel{background:#f8fafc;color:var(--text-secondary);border:1px solid var(--border);border-radius:8px;padding:9px 18px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;}
+
+/* MODAL */
+.modal-overlay{position:fixed;inset:0;background:rgba(15,27,45,0.55);z-index:200;display:none;align-items:center;justify-content:center;padding:16px;}
+.modal-overlay.open{display:flex;}
+.modal{background:var(--surface);border-radius:16px;box-shadow:0 20px 60px rgba(0,0,0,0.25);width:100%;max-width:420px;animation:slideUp 0.22s ease;}
+@keyframes slideUp{from{transform:translateY(20px);opacity:0;}}
+.modal-body{padding:24px;text-align:center;}
+.modal-icon{font-size:40px;margin-bottom:12px;}
+.modal-title{font-size:16px;font-weight:700;margin-bottom:8px;}
+.modal-desc{font-size:13px;color:var(--text-secondary);line-height:1.6;}
+.modal-footer{padding:0 24px 24px;display:flex;gap:10px;}
+
+/* INFO BADGE */
+.info-banner{background:#dbeafe;border:1px solid #93c5fd;border-radius:10px;padding:12px 16px;display:flex;align-items:flex-start;gap:10px;font-size:12.5px;color:#1e40af;}
+.info-banner svg{width:16px;height:16px;flex-shrink:0;margin-top:1px;}
+
+/* LOADER */
+.page-loader{position:fixed;inset:0;background:rgba(255,255,255,0.85);z-index:300;display:none;align-items:center;justify-content:center;gap:10px;font-size:13px;color:var(--text-secondary);}
+.spinner{width:20px;height:20px;border:2px solid var(--border);border-top-color:var(--accent-blue);border-radius:50%;animation:spin 0.7s linear infinite;}
+@keyframes spin{to{transform:rotate(360deg);}}
+.toast{position:fixed;bottom:24px;right:24px;background:var(--text-primary);color:#fff;padding:12px 20px;border-radius:10px;font-size:13px;font-weight:500;z-index:999;opacity:0;transform:translateY(12px);transition:all 0.3s;pointer-events:none;}
+.toast.show{opacity:1;transform:translateY(0);}.toast.error{background:#dc2626;}.toast.success{background:#16a34a;}
+.page-footer{text-align:center;padding:14px;font-size:11.5px;color:var(--text-muted);border-top:1px solid var(--border);background:var(--surface);}
+</style>
+</head>
+<body>
+
+<div class="page-loader" id="pageLoader"><div class="spinner"></div> Chargement des paramètres…</div>
+
+<!-- SIDEBAR -->
+<aside class="sidebar">
+  <div class="sidebar-logo">
+    <div class="logo-icon">🏦</div>
+    <div class="logo-text"><strong class="assoc-name">APCF</strong><span>Members Manager</span></div>
+  </div>
+  <div class="sidebar-subtitle">Système de gestion des membres</div>
+  <a class="nav-item" href="dashboard.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Tableau de bord</a>
+  <a class="nav-item" href="membres.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Membres</a>
+  <a class="nav-item" href="cotisation.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>Cotisations</a>
+  <a class="nav-item" href="paiement.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>Paiements</a>
+  <a class="nav-item" href="Catégories.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>Catégories</a>
+  <a class="nav-item" href="statistiques.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>Statistiques</a>
+  <a class="nav-item" href="rapports.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>Rapports</a>
+  <a class="nav-item active" href="parametres.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M4.93 4.93a10 10 0 0 0 0 14.14"/></svg>Paramètres</a>
+  <a class="nav-item" href="utilisateurs.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>Utilisateurs</a>
+  <div class="sidebar-footer">
+    <div class="year-selector">
+      <div><div class="label">Exercice en cours</div><div class="year">2026</div></div>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><polyline points="6 9 12 15 18 9"/></svg>
+    </div>
+    <div class="logout-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>Déconnexion</div>
+  </div>
+</aside>
+
+<!-- MAIN -->
+<div class="main">
+  <header class="topbar">
+    <div class="topbar-left">
+      <button><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg></button>
+      <span class="topbar-title">Paramètres</span>
+    </div>
+    <div class="topbar-right">
+      <button class="notif-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span class="notif-badge">3</span></button>
+      <div class="user-chip">
+        <div class="user-avatar-top">AA</div>
+        <div><div class="user-name">Admin APCF</div><div class="user-role">Administrateur</div></div>
+      </div>
+    </div>
+  </header>
+
+  <div class="content">
+
+    <!-- NAV PARAMÈTRES -->
+    <nav class="param-nav">
+      <div class="param-nav-sep">Général</div>
+      <button class="param-nav-item" id="nav_association" onclick="showSection('association')">
+        <span class="nav-icon">🏢</span> Association
+      </button>
+      <button class="param-nav-item" id="nav_cotisations" onclick="showSection('cotisations')">
+        <span class="nav-icon">💰</span> Cotisations
+      </button>
+      <button class="param-nav-item" id="nav_notifications" onclick="showSection('notifications')">
+        <span class="nav-icon">🔔</span> Notifications
+      </button>
+      <div class="param-nav-sep">Système</div>
+      <button class="param-nav-item" id="nav_apparence" onclick="showSection('apparence')">
+        <span class="nav-icon">🎨</span> Apparence
+      </button>
+      <button class="param-nav-item" id="nav_securite" onclick="showSection('securite')">
+        <span class="nav-icon">🔒</span> Sécurité
+      </button>
+      <button class="param-nav-item" id="nav_avance" onclick="showSection('avance')">
+        <span class="nav-icon">⚙️</span> Avancé
+      </button>
+    </nav>
+
+    <!-- SECTIONS -->
+    <div class="param-content">
+
+      <!-- ══ ASSOCIATION ══ -->
+      <div class="param-section" id="section_association">
+        <div class="settings-card">
+          <div class="settings-card-header">
+            <span class="settings-card-icon">🏢</span>
+            <div>
+              <div class="settings-card-title">Informations de l'association</div>
+              <div class="settings-card-sub">Ces informations apparaissent sur tous les rapports et reçus imprimés</div>
+            </div>
+          </div>
+          <div class="settings-card-body">
+            <div class="form-grid">
+              <div class="form-group">
+                <label class="form-label">Nom complet de l'association</label>
+                <input id="fNomAssoc" class="form-input" type="text" placeholder="Ex: Association des Professionnels de la Communauté Francophone">
+              </div>
+              <div class="form-group">
+                <label class="form-label">Sigle / Abréviation</label>
+                <input id="fSigleAssoc" class="form-input" type="text" placeholder="Ex: APCF">
+              </div>
+              <div class="form-group">
+                <label class="form-label">Téléphone</label>
+                <input id="fTelAssoc" class="form-input" type="tel" placeholder="+226 70 00 00 00">
+              </div>
+              <div class="form-group">
+                <label class="form-label">Email officiel</label>
+                <input id="fEmailAssoc" class="form-input" type="email" placeholder="contact@apcf.bf">
+              </div>
+              <div class="form-group">
+                <label class="form-label">Site web</label>
+                <input id="fSiteAssoc" class="form-input" type="url" placeholder="https://www.apcf.bf">
+              </div>
+              <div class="form-group">
+                <label class="form-label">Date de création</label>
+                <input id="fDateCreation" class="form-input" type="date">
+              </div>
+              <div class="form-group full">
+                <label class="form-label">Adresse complète</label>
+                <input id="fAdresseAssoc" class="form-input" type="text" placeholder="Ex: Ouagadougou, Burkina Faso, Secteur 15">
+              </div>
+              <div class="form-group full">
+                <label class="form-label">Description / Objet social</label>
+                <textarea id="fDescAssoc" class="form-textarea" placeholder="Décris l'objet et la mission de l'association…"></textarea>
+              </div>
+            </div>
+          </div>
+          <div class="settings-card-footer">
+            <button class="btn-primary" id="btn_association" onclick="saveSettings('association')">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/></svg>
+              Enregistrer
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ══ COTISATIONS ══ -->
+      <div class="param-section" id="section_cotisations">
+        <div class="settings-card">
+          <div class="settings-card-header">
+            <span class="settings-card-icon">💰</span>
+            <div>
+              <div class="settings-card-title">Paramètres des cotisations</div>
+              <div class="settings-card-sub">Configurer les règles et montants par défaut</div>
+            </div>
+          </div>
+          <div class="settings-card-body">
+            <div class="form-grid cols3">
+              <div class="form-group">
+                <label class="form-label">Montant mensuel par défaut (FCFA)</label>
+                <input id="fMontantDef" class="form-input" type="number" min="0" placeholder="5000">
+              </div>
+              <div class="form-group">
+                <label class="form-label">Jour d'échéance (du mois)</label>
+                <input id="fJourEcheance" class="form-input" type="number" min="1" max="31" placeholder="5">
+                <span class="form-sublabel">Ex: 5 = le 5 de chaque mois</span>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Délai avant "En retard" (jours)</label>
+                <input id="fDelaiRetard" class="form-input" type="number" min="1" placeholder="7">
+                <span class="form-sublabel">Jours après l'échéance</span>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Exercice courant</label>
+                <input id="fExercice" class="form-input" type="number" min="2020" max="2099" placeholder="2026">
+              </div>
+            </div>
+            <div style="margin-top:4px">
+              <div class="toggle-row">
+                <div class="toggle-info">
+                  <div class="toggle-label">Cotisation obligatoire par défaut</div>
+                  <div class="toggle-sub">Les nouvelles catégories auront la cotisation obligatoire activée</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="fCotisOblig"><span class="toggle-slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div class="toggle-info">
+                  <div class="toggle-label">Rappels automatiques</div>
+                  <div class="toggle-sub">Envoyer des rappels aux membres en retard de cotisation</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="fRappelAuto"><span class="toggle-slider"></span></label>
+              </div>
+            </div>
+          </div>
+          <div class="settings-card-footer">
+            <button class="btn-primary" id="btn_cotisations" onclick="saveSettings('cotisations')">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/></svg>
+              Enregistrer
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ══ NOTIFICATIONS ══ -->
+      <div class="param-section" id="section_notifications">
+        <div class="settings-card">
+          <div class="settings-card-header">
+            <span class="settings-card-icon">🔔</span>
+            <div>
+              <div class="settings-card-title">Notifications</div>
+              <div class="settings-card-sub">Configurer les alertes et notifications du système</div>
+            </div>
+          </div>
+          <div class="settings-card-body">
+            <div class="form-group">
+              <label class="form-label">Email de réception des notifications</label>
+              <input id="fEmailNotif" class="form-input" type="email" placeholder="admin@apcf.bf">
+            </div>
+            <div style="margin-top:4px">
+              <div class="toggle-row">
+                <div class="toggle-info">
+                  <div class="toggle-label">Notifications par email</div>
+                  <div class="toggle-sub">Recevoir les alertes importantes par email</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="fNotifEmail"><span class="toggle-slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div class="toggle-info">
+                  <div class="toggle-label">Notifications SMS</div>
+                  <div class="toggle-sub">Recevoir les alertes par SMS (nécessite une configuration SMS)</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="fNotifSMS"><span class="toggle-slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div class="toggle-info">
+                  <div class="toggle-label">Alerte cotisation en retard</div>
+                  <div class="toggle-sub">Notification quand un membre dépasse l'échéance</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="fNotifRetard" checked><span class="toggle-slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div class="toggle-info">
+                  <div class="toggle-label">Confirmation de paiement</div>
+                  <div class="toggle-sub">Notification à chaque nouveau paiement enregistré</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="fNotifPaiement" checked><span class="toggle-slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div class="toggle-info">
+                  <div class="toggle-label">Nouvelle inscription</div>
+                  <div class="toggle-sub">Notification lors de l'ajout d'un nouveau membre</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="fNotifInscrit" checked><span class="toggle-slider"></span></label>
+              </div>
+            </div>
+          </div>
+          <div class="settings-card-footer">
+            <button class="btn-primary" id="btn_notifications" onclick="saveSettings('notifications')">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/></svg>
+              Enregistrer
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ══ APPARENCE ══ -->
+      <div class="param-section" id="section_apparence">
+        <div class="settings-card">
+          <div class="settings-card-header">
+            <span class="settings-card-icon">🎨</span>
+            <div>
+              <div class="settings-card-title">Apparence & Localisation</div>
+              <div class="settings-card-sub">Personnaliser l'affichage et les formats</div>
+            </div>
+          </div>
+          <div class="settings-card-body">
+            <div class="form-grid">
+              <div class="form-group">
+                <label class="form-label">Thème</label>
+                <select id="fTheme" class="form-select">
+                  <option value="light">☀️ Clair (Light)</option>
+                  <option value="dark">🌙 Sombre (Dark)</option>
+                  <option value="auto">🖥️ Automatique (système)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Langue</label>
+                <select id="fLangue" class="form-select">
+                  <option value="fr">🇫🇷 Français</option>
+                  <option value="en">🇬🇧 English</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Devise</label>
+                <select id="fDevise" class="form-select">
+                  <option value="FCFA">FCFA (Franc CFA)</option>
+                  <option value="EUR">EUR (Euro)</option>
+                  <option value="USD">USD (Dollar)</option>
+                  <option value="XOF">XOF</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Format de date</label>
+                <select id="fFormatDate" class="form-select">
+                  <option value="DD/MM/YYYY">DD/MM/YYYY (31/12/2026)</option>
+                  <option value="MM/DD/YYYY">MM/DD/YYYY (12/31/2026)</option>
+                  <option value="YYYY-MM-DD">YYYY-MM-DD (2026-12-31)</option>
+                </select>
+              </div>
+            </div>
+            <div class="info-banner">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+              Le changement de thème sombre sera disponible dans une prochaine mise à jour. Les autres paramètres s'appliquent immédiatement.
+            </div>
+          </div>
+          <div class="settings-card-footer">
+            <button class="btn-primary" id="btn_apparence" onclick="saveSettings('apparence')">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/></svg>
+              Enregistrer
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ══ SÉCURITÉ ══ -->
+      <div class="param-section" id="section_securite">
+        <div class="settings-card">
+          <div class="settings-card-header">
+            <span class="settings-card-icon">🔒</span>
+            <div>
+              <div class="settings-card-title">Sécurité & Accès</div>
+              <div class="settings-card-sub">Configurer la sécurité des sessions et des accès</div>
+            </div>
+          </div>
+          <div class="settings-card-body">
+            <div class="form-grid">
+              <div class="form-group">
+                <label class="form-label">Délai d'expiration de session (minutes)</label>
+                <input id="fSessionTimeout" class="form-input" type="number" min="5" max="480" placeholder="30">
+                <span class="form-sublabel">Entre 5 et 480 minutes</span>
+              </div>
+            </div>
+            <div style="margin-top:4px">
+              <div class="toggle-row">
+                <div class="toggle-info">
+                  <div class="toggle-label">Authentification à deux facteurs (2FA)</div>
+                  <div class="toggle-sub">Ajouter une vérification SMS ou email à la connexion</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="fDouble2FA"><span class="toggle-slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div class="toggle-info">
+                  <div class="toggle-label">Journal d'audit</div>
+                  <div class="toggle-sub">Enregistrer toutes les actions des utilisateurs pour audit</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="fLogAudit" checked><span class="toggle-slider"></span></label>
+              </div>
+            </div>
+          </div>
+          <div class="settings-card-footer">
+            <button class="btn-primary" id="btn_securite" onclick="saveSettings('securite')">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/></svg>
+              Enregistrer
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ══ AVANCÉ ══ -->
+      <div class="param-section" id="section_avance">
+        <div class="settings-card">
+          <div class="settings-card-header">
+            <span class="settings-card-icon">⚙️</span>
+            <div>
+              <div class="settings-card-title">Paramètres avancés</div>
+              <div class="settings-card-sub">Configuration Firebase et outils de maintenance</div>
+            </div>
+          </div>
+          <div class="settings-card-body">
+            <div class="info-banner">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+              Pour modifier la configuration Firebase (clés API, project ID…), ouvre directement les fichiers HTML et remplace les valeurs dans le bloc <strong>firebaseConfig</strong> de chaque page.
+            </div>
+            <div class="form-grid">
+              <div class="form-group full">
+                <label class="form-label">Collections Firestore utilisées</label>
+                <div style="background:#f8fafc;border:1px solid var(--border);border-radius:8px;padding:12px 14px;font-size:12.5px;color:var(--text-secondary);font-family:monospace;line-height:1.8">
+                  📁 membres — Liste des membres<br>
+                  📁 cotisations — Cotisations mensuelles<br>
+                  📁 paiements — Paiements enregistrés<br>
+                  📁 categories — Catégories de membres<br>
+                  📁 parametres/config — Configuration de l'appli<br>
+                  📁 utilisateurs — Comptes utilisateurs
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- DANGER ZONE -->
+        <div class="danger-zone">
+          <div class="danger-title">⚠️ Zone dangereuse</div>
+          <div class="danger-desc">
+            Ces actions sont irréversibles. Elles affectent l'ensemble des données de l'application.
+            Assure-toi d'avoir une sauvegarde avant de procéder.
+          </div>
+          <button class="btn-danger" onclick="confirmReset()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 .49-3.39"/></svg>
+            Réinitialiser les paramètres
+          </button>
+        </div>
+      </div>
+
+    </div><!-- /param-content -->
+  </div><!-- /content -->
+
+  <footer class="page-footer">© 2026 APCF — Tous droits réservés.</footer>
+</div>
+
+<!-- MODAL RESET -->
+<div class="modal-overlay" id="resetModal">
+  <div class="modal">
+    <div class="modal-body">
+      <div class="modal-icon">⚠️</div>
+      <div class="modal-title">Réinitialiser les paramètres ?</div>
+      <p class="modal-desc">Tous les paramètres de configuration seront remis à zéro. Les données membres, cotisations et paiements ne seront pas affectées.</p>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-cancel" style="flex:1" onclick="closeModal('resetModal')">Annuler</button>
+      <button class="btn-danger" style="flex:1" onclick="doReset()">Réinitialiser</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+</body>
+</html>

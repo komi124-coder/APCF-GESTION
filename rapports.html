@@ -1,0 +1,615 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>APCF Gestion+ — Rapports</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+  import { getFirestore, collection, getDocs } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+  // 🔑 REMPLACE CES VALEURS PAR TES CLÉS FIREBASE
+  const firebaseConfig = {
+    apiKey: "AIzaSyCvPl-j3UE00QghY-68X52LGLS-CAkLHoE",
+    authDomain: "comptabilite-616ad.firebaseapp.com",
+    projectId: "comptabilite-616ad",
+    storageBucket: "comptabilite-616ad.firebasestorage.app",
+    messagingSenderId: "188026509827",
+    appId: "1:188026509827:web:4eccb5a772acb094c64c36"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const db  = getFirestore(app);
+
+  const MOIS_FR = ["Janvier","Février","Mars","Avril","Mai","Juin",
+                   "Juillet","Août","Septembre","Octobre","Novembre","Décembre"];
+
+  let allMembers     = [];
+  let allCotisations = [];
+  let allPaiements   = [];
+
+  // ══════════════════════════════════════
+  // CHARGEMENT
+  // ══════════════════════════════════════
+  async function loadAll() {
+    showLoader(true);
+    try {
+      const [mSnap, cSnap, pSnap] = await Promise.all([
+        getDocs(collection(db,"membres")),
+        getDocs(collection(db,"cotisations")),
+        getDocs(collection(db,"paiements"))
+      ]);
+      allMembers     = mSnap.docs.map(d=>({id:d.id,...d.data()}));
+      allCotisations = cSnap.docs.map(d=>({id:d.id,...d.data()}));
+      allPaiements   = pSnap.docs.map(d=>({id:d.id,...d.data()}));
+    } catch(e) { showToast("Erreur : "+e.message,"error"); }
+
+    // Peupler les sélecteurs d'années
+    const years = [...new Set([
+      ...allCotisations.map(c=>c.annee),
+      ...allPaiements.map(p=>p.annee)
+    ].filter(Boolean))].sort((a,b)=>b-a);
+    if (!years.length) years.push(new Date().getFullYear());
+
+    document.querySelectorAll(".year-sel").forEach(sel => {
+      sel.innerHTML = years.map(y=>`<option value="${y}">${y}</option>`).join("");
+    });
+
+    renderRecentActivity();
+    showLoader(false);
+  }
+
+  // ══════════════════════════════════════
+  // ACTIVITÉ RÉCENTE
+  // ══════════════════════════════════════
+  function renderRecentActivity() {
+    const total   = allMembers.length;
+    const actifs  = allMembers.filter(m=>m.statut==="Actif").length;
+    const ajour   = allMembers.filter(m=>m.statutCotisation==="À jour").length;
+    const collecte= allPaiements.filter(p=>p.statut==="Confirmé").reduce((s,p)=>s+(Number(p.montant)||0),0);
+    document.getElementById("sumTotal").textContent   = total;
+    document.getElementById("sumActifs").textContent  = actifs;
+    document.getElementById("sumAjour").textContent   = ajour;
+    document.getElementById("sumCollecte").textContent= collecte.toLocaleString("fr-FR")+" FCFA";
+  }
+
+  // ══════════════════════════════════════
+  // GÉNÉRATEURS DE RAPPORTS
+  // ══════════════════════════════════════
+
+  // ── 1. Rapport liste des membres ──
+  window.genRapportMembres = function() {
+    const statut = document.getElementById("selStatutMembres").value;
+    const categorie = document.getElementById("selCategorieMembres").value;
+    let data = allMembers;
+    if (statut)    data = data.filter(m=>m.statut===statut);
+    if (categorie) data = data.filter(m=>m.categorie===categorie);
+
+    const now = new Date().toLocaleDateString("fr-FR");
+    const rows = data.map((m,i)=>`
+      <tr>
+        <td>${i+1}</td>
+        <td><strong>${m.nom} ${m.prenom}</strong></td>
+        <td>${m.telephone||"—"}</td>
+        <td>${m.email||"—"}</td>
+        <td>${m.fonction||"—"}</td>
+        <td>${m.categorie||"—"}</td>
+        <td>${m.dateInscription||"—"}</td>
+        <td class="badge-cell ${m.statut==="Actif"?"ok":"neutral"}">${m.statut||"—"}</td>
+        <td class="badge-cell ${m.statutCotisation==="À jour"?"ok":m.statutCotisation==="En retard"?"warn":"bad"}">${m.statutCotisation||"—"}</td>
+      </tr>`).join("");
+
+    printRapport("Liste des membres","Rapport généré le "+now,`
+      <table>
+        <thead><tr><th>N°</th><th>Nom & Prénom</th><th>Téléphone</th><th>Email</th><th>Fonction</th><th>Catégorie</th><th>Inscription</th><th>Statut</th><th>Cotisation</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+      <div class="rapport-footer-note">Total : <strong>${data.length} membre(s)</strong> ${statut?`— Filtre statut : ${statut}`:""} ${categorie?`— Catégorie : ${categorie}`:""}</div>
+    `);
+  };
+
+  // ── 2. Rapport cotisations par période ──
+  window.genRapportCotisations = function() {
+    const mois  = Number(document.getElementById("selMoisCotis").value);
+    const annee = Number(document.getElementById("selAnneeCotis").value);
+    const data  = allCotisations.filter(c=>c.mois===mois&&c.annee===annee);
+    const now   = new Date().toLocaleDateString("fr-FR");
+
+    const payees    = data.filter(c=>c.statut==="Payé").length;
+    const retard    = data.filter(c=>c.statut==="En retard").length;
+    const nonPayees = data.filter(c=>c.statut==="Non payé").length;
+    const montant   = data.filter(c=>c.statut==="Payé").reduce((s,c)=>s+(Number(c.montant)||0),0);
+
+    const rows = data.map((c,i)=>{
+      const m = allMembers.find(x=>x.id===c.membreId);
+      return `<tr>
+        <td>${i+1}</td>
+        <td><strong>${m?`${m.nom} ${m.prenom}`:"Inconnu"}</strong></td>
+        <td>${m?.fonction||"—"}</td>
+        <td>${c.montant?Number(c.montant).toLocaleString("fr-FR")+" FCFA":"—"}</td>
+        <td>${c.datePaiement||"—"}</td>
+        <td>${c.reference||"—"}</td>
+        <td class="badge-cell ${c.statut==="Payé"?"ok":c.statut==="En retard"?"warn":"bad"}">${c.statut}</td>
+      </tr>`;
+    }).join("");
+
+    printRapport(
+      `Cotisations — ${MOIS_FR[mois-1]} ${annee}`,
+      `Rapport généré le ${now}`,
+      `<div class="summary-row">
+        <div class="sum-box ok"><div class="sum-val">${payees}</div><div class="sum-lbl">Payées</div></div>
+        <div class="sum-box warn"><div class="sum-val">${retard}</div><div class="sum-lbl">En retard</div></div>
+        <div class="sum-box bad"><div class="sum-val">${nonPayees}</div><div class="sum-lbl">Non payées</div></div>
+        <div class="sum-box blue"><div class="sum-val">${montant.toLocaleString("fr-FR")} FCFA</div><div class="sum-lbl">Montant collecté</div></div>
+      </div>
+      <table>
+        <thead><tr><th>N°</th><th>Membre</th><th>Fonction</th><th>Montant</th><th>Date paiement</th><th>Référence</th><th>Statut</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+      <div class="rapport-footer-note">Total : <strong>${data.length} cotisation(s)</strong> pour ${MOIS_FR[mois-1]} ${annee}</div>`
+    );
+  };
+
+  // ── 3. Rapport paiements ──
+  window.genRapportPaiements = function() {
+    const annee  = Number(document.getElementById("selAnneePai").value);
+    const statut = document.getElementById("selStatutPai").value;
+    let data = allPaiements.filter(p=>p.annee===annee);
+    if (statut) data = data.filter(p=>p.statut===statut);
+    const now = new Date().toLocaleDateString("fr-FR");
+
+    const total   = data.reduce((s,p)=>s+(Number(p.montant)||0),0);
+    const confirmes= data.filter(p=>p.statut==="Confirmé").length;
+
+    const rows = data.map((p,i)=>{
+      const m=allMembers.find(x=>x.id===p.membreId);
+      const modeIcon={"Espèces":"💵","Orange Money":"🟠","Moov Money":"🔵","Virement bancaire":"🏦","Chèque":"📄"}[p.modePaiement]||"💰";
+      return `<tr>
+        <td>${i+1}</td>
+        <td><strong>${m?`${m.nom} ${m.prenom}`:"Inconnu"}</strong></td>
+        <td>${p.mois?MOIS_FR[p.mois-1]+" "+p.annee:"—"}</td>
+        <td><strong>${p.montant?Number(p.montant).toLocaleString("fr-FR")+" FCFA":"—"}</strong></td>
+        <td>${p.datePaiement||"—"}</td>
+        <td>${modeIcon} ${p.modePaiement||"—"}</td>
+        <td>${p.reference||"—"}</td>
+        <td class="badge-cell ${p.statut==="Confirmé"?"ok":p.statut==="En attente"?"warn":"bad"}">${p.statut}</td>
+      </tr>`;
+    }).join("");
+
+    printRapport(
+      `Rapport des paiements ${annee}`,
+      `Rapport généré le ${now}`,
+      `<div class="summary-row">
+        <div class="sum-box blue"><div class="sum-val">${data.length}</div><div class="sum-lbl">Total paiements</div></div>
+        <div class="sum-box ok"><div class="sum-val">${confirmes}</div><div class="sum-lbl">Confirmés</div></div>
+        <div class="sum-box green"><div class="sum-val">${total.toLocaleString("fr-FR")} FCFA</div><div class="sum-lbl">Montant total</div></div>
+      </div>
+      <table>
+        <thead><tr><th>N°</th><th>Membre</th><th>Période</th><th>Montant</th><th>Date</th><th>Mode</th><th>Référence</th><th>Statut</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+      <div class="rapport-footer-note">Total encaissé : <strong>${total.toLocaleString("fr-FR")} FCFA</strong> — ${data.length} paiement(s)</div>`
+    );
+  };
+
+  // ── 4. Rapport membres en retard / non payés ──
+  window.genRapportImpayés = function() {
+    const annee = Number(document.getElementById("selAnneeImpaye").value);
+    const mois  = Number(document.getElementById("selMoisImpaye").value);
+    const type  = document.getElementById("selTypeImpaye").value;
+    const now   = new Date().toLocaleDateString("fr-FR");
+
+    let cotis = allCotisations.filter(c=>c.annee===annee);
+    if (mois)  cotis = cotis.filter(c=>c.mois===mois);
+    if (type)  cotis = cotis.filter(c=>c.statut===type);
+    else       cotis = cotis.filter(c=>c.statut!=="Payé");
+
+    const rows = cotis.map((c,i)=>{
+      const m = allMembers.find(x=>x.id===c.membreId);
+      return `<tr>
+        <td>${i+1}</td>
+        <td><strong>${m?`${m.nom} ${m.prenom}`:"Inconnu"}</strong></td>
+        <td>${m?.telephone||"—"}</td>
+        <td>${m?.email||"—"}</td>
+        <td>${c.mois?MOIS_FR[c.mois-1]+" "+c.annee:"—"}</td>
+        <td>${c.montant?Number(c.montant).toLocaleString("fr-FR")+" FCFA":"—"}</td>
+        <td class="badge-cell ${c.statut==="En retard"?"warn":"bad"}">${c.statut}</td>
+      </tr>`;
+    }).join("");
+
+    const manque = cotis.reduce((s,c)=>s+(Number(c.montant)||0),0);
+
+    printRapport(
+      `Rapport des impayés ${annee}`,
+      `Rapport généré le ${now}`,
+      `<div style="background:#fef3c7;border:1px solid #fde68a;border-radius:8px;padding:12px 16px;margin-bottom:16px;font-size:13px;color:#92400e">
+        ⚠️ <strong>${cotis.length} cotisation(s) non réglée(s)</strong> — Montant à recouvrer : <strong>${manque.toLocaleString("fr-FR")} FCFA</strong>
+      </div>
+      <table>
+        <thead><tr><th>N°</th><th>Membre</th><th>Téléphone</th><th>Email</th><th>Période</th><th>Montant dû</th><th>Statut</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+      <div class="rapport-footer-note">Total à recouvrer : <strong>${manque.toLocaleString("fr-FR")} FCFA</strong></div>`
+    );
+  };
+
+  // ── 5. Rapport annuel complet ──
+  window.genRapportAnnuel = function() {
+    const annee = Number(document.getElementById("selAnneeAnnuel").value);
+    const now   = new Date().toLocaleDateString("fr-FR");
+
+    const pAnnee  = allPaiements.filter(p=>p.annee===annee&&p.statut==="Confirmé");
+    const cAnnee  = allCotisations.filter(c=>c.annee===annee);
+    const collecte= pAnnee.reduce((s,p)=>s+(Number(p.montant)||0),0);
+    const attendu = cAnnee.reduce((s,c)=>s+(Number(c.montant)||0),0);
+    const taux    = attendu ? Math.round(collecte/attendu*100) : 0;
+
+    // Tableau mensuel
+    const mensuel = MOIS_FR.map((mNom,i)=>{
+      const mois    = i+1;
+      const cMois   = cAnnee.filter(c=>c.mois===mois);
+      const pMois   = pAnnee.filter(p=>p.mois===mois);
+      const total   = cMois.length;
+      const payes   = cMois.filter(c=>c.statut==="Payé").length;
+      const montant = pMois.reduce((s,p)=>s+(Number(p.montant)||0),0);
+      const tx      = total ? Math.round(payes/total*100) : 0;
+      return `<tr>
+        <td><strong>${mNom}</strong></td>
+        <td>${total}</td>
+        <td>${payes}</td>
+        <td>${total-payes}</td>
+        <td>${montant.toLocaleString("fr-FR")} FCFA</td>
+        <td><span style="color:${tx>=80?"#16a34a":tx>=50?"#d97706":"#dc2626"};font-weight:700">${tx}%</span></td>
+      </tr>`;
+    }).join("");
+
+    printRapport(
+      `Rapport annuel ${annee}`,
+      `Rapport complet généré le ${now}`,
+      `<div class="summary-row">
+        <div class="sum-box blue"><div class="sum-val">${allMembers.length}</div><div class="sum-lbl">Membres</div></div>
+        <div class="sum-box ok"><div class="sum-val">${collecte.toLocaleString("fr-FR")} FCFA</div><div class="sum-lbl">Collecté</div></div>
+        <div class="sum-box warn"><div class="sum-val">${attendu.toLocaleString("fr-FR")} FCFA</div><div class="sum-lbl">Attendu</div></div>
+        <div class="sum-box ${taux>=80?"ok":taux>=50?"warn":"bad"}"><div class="sum-val">${taux}%</div><div class="sum-lbl">Taux recouvrement</div></div>
+      </div>
+      <h3 style="margin:20px 0 10px;font-size:14px">Récapitulatif mensuel</h3>
+      <table>
+        <thead><tr><th>Mois</th><th>Cotisations attendues</th><th>Payées</th><th>Impayées</th><th>Montant collecté</th><th>Taux</th></tr></thead>
+        <tbody>${mensuel}</tbody>
+      </table>
+      <div class="rapport-footer-note">Exercice ${annee} — Taux global de recouvrement : <strong>${taux}%</strong></div>`
+    );
+  };
+
+  // ══════════════════════════════════════
+  // MOTEUR D'IMPRESSION PDF
+  // ══════════════════════════════════════
+  function printRapport(titre, sousTitre, contenu) {
+    const assoc = localStorage.getItem("apcf_nom_assoc") || "APCF";
+   
+
+    const win = window.open("","_blank","width=900,height=700");
+    win.document.write(html);
+    win.document.close();
+    showToast("Rapport généré — Fenêtre d'impression ouverte !");
+  }
+
+  // ── Utilitaires ──
+  function showLoader(v){ document.getElementById("pageLoader").style.display=v?"flex":"none"; }
+  function showToast(msg,type="success"){
+    const t=document.getElementById("toast");
+    t.textContent=msg; t.className="toast show "+type;
+    setTimeout(()=>t.classList.remove("show"),3500);
+  }
+
+  window.addEventListener("DOMContentLoaded", loadAll);
+</script>
+
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}
+:root{
+  --sidebar-bg:#0f1b2d; --sidebar-hover:#1a2d47;
+  --accent-blue:#2563eb; --accent-green:#16a34a;
+  --bg:#f1f5f9; --surface:#fff; --border:#e2e8f0;
+  --text-primary:#0f172a; --text-secondary:#64748b; --text-muted:#94a3b8;
+}
+body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text-primary);display:flex;min-height:100vh;font-size:14px;}
+
+/* SIDEBAR */
+.sidebar{width:220px;min-width:220px;background:var(--sidebar-bg);display:flex;flex-direction:column;position:fixed;top:0;left:0;height:100vh;z-index:100;overflow-y:auto;}
+.sidebar-logo{padding:20px 18px 16px;display:flex;align-items:center;gap:10px;border-bottom:1px solid rgba(255,255,255,0.07);}
+.logo-icon{width:42px;height:42px;background:linear-gradient(135deg,#f59e0b,#ea580c);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;}
+.logo-text{color:#fff;}.logo-text strong{display:block;font-size:15px;font-weight:700;}.logo-text span{font-size:10px;color:#22c55e;font-weight:600;text-transform:uppercase;letter-spacing:1px;}
+.sidebar-subtitle{padding:10px 18px 14px;font-size:10px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.8px;}
+.nav-item{display:flex;align-items:center;gap:10px;padding:10px 18px;color:#94a3b8;text-decoration:none;font-size:13.5px;font-weight:500;cursor:pointer;transition:background 0.15s,color 0.15s;}
+.nav-item:hover{background:var(--sidebar-hover);color:#e2e8f0;}.nav-item.active{background:var(--accent-blue);color:#fff;}
+.nav-item svg{width:17px;height:17px;flex-shrink:0;}
+.sidebar-footer{margin-top:auto;border-top:1px solid rgba(255,255,255,0.07);}
+.year-selector{margin:12px 14px;background:rgba(255,255,255,0.07);border-radius:8px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;}
+.year-selector .label{font-size:10px;color:#64748b;text-transform:uppercase;}.year-selector .year{font-size:16px;font-weight:700;color:#fff;}
+.logout-btn{display:flex;align-items:center;gap:10px;padding:12px 18px 16px;color:#ef4444;font-size:13px;font-weight:500;cursor:pointer;}
+.logout-btn svg{width:16px;height:16px;}
+
+/* MAIN */
+.main{margin-left:220px;flex:1;display:flex;flex-direction:column;min-height:100vh;}
+.topbar{background:var(--surface);border-bottom:1px solid var(--border);padding:0 28px;height:58px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:50;}
+.topbar-left{display:flex;align-items:center;gap:12px;}.topbar-left button{background:none;border:none;cursor:pointer;color:var(--text-secondary);padding:4px;}
+.topbar-title{font-size:18px;font-weight:700;}.topbar-right{display:flex;align-items:center;gap:14px;}
+.notif-btn{position:relative;background:none;border:none;cursor:pointer;color:var(--text-secondary);padding:6px;}.notif-btn svg{width:22px;height:22px;}
+.notif-badge{position:absolute;top:2px;right:2px;background:#ef4444;color:#fff;font-size:9px;font-weight:700;width:16px;height:16px;border-radius:50%;display:flex;align-items:center;justify-content:center;}
+.user-chip{display:flex;align-items:center;gap:8px;cursor:pointer;padding:4px 10px 4px 4px;border-radius:24px;border:1px solid var(--border);background:#f8fafc;}
+.user-avatar-top{width:32px;height:32px;background:var(--accent-blue);border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:700;}
+.user-name{font-size:12px;font-weight:600;}.user-role{font-size:10px;color:var(--text-muted);}
+
+/* CONTENT */
+.content{padding:24px 28px;flex:1;display:flex;flex-direction:column;gap:22px;}
+
+/* SUMMARY BAR */
+.summary-bar{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;}
+.sum-card{background:var(--surface);border-radius:12px;padding:14px 16px;display:flex;align-items:center;gap:12px;box-shadow:0 1px 3px rgba(0,0,0,0.06);border-left:4px solid var(--sum-color,#2563eb);}
+.sum-icon{font-size:22px;}
+.sum-val{font-size:20px;font-weight:800;color:var(--text-primary);}
+.sum-lbl{font-size:11px;color:var(--text-secondary);}
+
+/* RAPPORTS GRID */
+.rapports-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px;}
+.rapport-card{background:var(--surface);border-radius:14px;box-shadow:0 1px 4px rgba(0,0,0,0.07);overflow:hidden;}
+.rapport-card-header{padding:16px 20px;display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--border);}
+.rapport-card-icon{width:42px;height:42px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;}
+.rapport-card-title{font-size:14px;font-weight:700;color:var(--text-primary);}
+.rapport-card-desc{font-size:11.5px;color:var(--text-muted);margin-top:2px;}
+.rapport-card-body{padding:18px 20px;display:flex;flex-direction:column;gap:12px;}
+.form-row{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;}
+.form-group{display:flex;flex-direction:column;gap:4px;flex:1;min-width:100px;}
+.form-label{font-size:11.5px;font-weight:600;color:var(--text-secondary);}
+.form-select,.form-input{border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:13px;font-family:inherit;background:#f8fafc;color:var(--text-primary);outline:none;width:100%;}
+.form-select:focus,.form-input:focus{border-color:var(--accent-blue);}
+.btn-generate{display:flex;align-items:center;gap:7px;padding:9px 18px;border:none;border-radius:8px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;transition:filter 0.15s;white-space:nowrap;color:#fff;}
+.btn-generate:hover{filter:brightness(0.9);}
+.btn-generate svg{width:15px;height:15px;}
+.btn-blue  {background:#2563eb;}
+.btn-green {background:#16a34a;}
+.btn-orange{background:#ea580c;}
+.btn-red   {background:#dc2626;}
+.btn-purple{background:#7c3aed;}
+
+/* LOADER */
+.page-loader{position:fixed;inset:0;background:rgba(255,255,255,0.85);z-index:300;display:none;align-items:center;justify-content:center;gap:10px;font-size:13px;color:var(--text-secondary);}
+.spinner{width:20px;height:20px;border:2px solid var(--border);border-top-color:var(--accent-blue);border-radius:50%;animation:spin 0.7s linear infinite;}
+@keyframes spin{to{transform:rotate(360deg);}}
+.toast{position:fixed;bottom:24px;right:24px;background:var(--text-primary);color:#fff;padding:12px 20px;border-radius:10px;font-size:13px;font-weight:500;z-index:999;opacity:0;transform:translateY(12px);transition:all 0.3s;pointer-events:none;}
+.toast.show{opacity:1;transform:translateY(0);}.toast.error{background:#dc2626;}.toast.success{background:#16a34a;}
+.page-footer{text-align:center;padding:14px;font-size:11.5px;color:var(--text-muted);border-top:1px solid var(--border);background:var(--surface);}
+</style>
+</head>
+<body>
+
+<div class="page-loader" id="pageLoader"><div class="spinner"></div> Chargement…</div>
+
+<!-- SIDEBAR -->
+<aside class="sidebar">
+  <div class="sidebar-logo">
+    <div class="logo-icon">🏦</div>
+    <div class="logo-text"><strong>APCF</strong><span>Members Manager</span></div>
+  </div>
+  <div class="sidebar-subtitle">Système de gestion des membres</div>
+  <a class="nav-item" href="dashboard.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Tableau de bord</a>
+  <a class="nav-item" href="membres.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Membres</a>
+  <a class="nav-item" href="cotisations.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>Cotisations</a>
+  <a class="nav-item" href="paiements.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>Paiements</a>
+  <a class="nav-item" href="Catégories.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>Catégories</a>
+  <a class="nav-item" href="statistiques.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>Statistiques</a>
+  <a class="nav-item active" href="rapports.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>Rapports</a>
+  <a class="nav-item" href="parametres.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M4.93 4.93a10 10 0 0 0 0 14.14"/></svg>Paramètres</a>
+  <a class="nav-item" href="utilisateurs.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>Utilisateurs</a>
+  <div class="sidebar-footer">
+    <div class="year-selector">
+      <div><div class="label">Exercice en cours</div><div class="year">2026</div></div>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><polyline points="6 9 12 15 18 9"/></svg>
+    </div>
+    <div class="logout-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>Déconnexion</div>
+  </div>
+</aside>
+
+<!-- MAIN -->
+<div class="main">
+  <header class="topbar">
+    <div class="topbar-left">
+      <button><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg></button>
+      <span class="topbar-title">Rapports</span>
+    </div>
+    <div class="topbar-right">
+      <button class="notif-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span class="notif-badge">3</span></button>
+      <div class="user-chip">
+        <div class="user-avatar-top">AA</div>
+        <div><div class="user-name">Admin APCF</div><div class="user-role">Administrateur</div></div>
+      </div>
+    </div>
+  </header>
+
+  <div class="content">
+
+    <!-- RÉSUMÉ GLOBAL -->
+    <div class="summary-bar">
+      <div class="sum-card" style="--sum-color:#2563eb"><span class="sum-icon">👥</span><div><div class="sum-val" id="sumTotal">—</div><div class="sum-lbl">Total membres</div></div></div>
+      <div class="sum-card" style="--sum-color:#16a34a"><span class="sum-icon">✅</span><div><div class="sum-val" id="sumActifs">—</div><div class="sum-lbl">Membres actifs</div></div></div>
+      <div class="sum-card" style="--sum-color:#7c3aed"><span class="sum-icon">💰</span><div><div class="sum-val" id="sumAjour">—</div><div class="sum-lbl">Cotisations à jour</div></div></div>
+      <div class="sum-card" style="--sum-color:#ea580c"><span class="sum-icon">📊</span><div><div class="sum-val" id="sumCollecte">—</div><div class="sum-lbl">Total collecté</div></div></div>
+    </div>
+
+    <!-- RAPPORTS -->
+    <div class="rapports-grid">
+
+      <!-- 1. Membres -->
+      <div class="rapport-card">
+        <div class="rapport-card-header">
+          <div class="rapport-card-icon" style="background:#dbeafe">👥</div>
+          <div>
+            <div class="rapport-card-title">Liste des membres</div>
+            <div class="rapport-card-desc">Annuaire complet avec statuts et cotisations</div>
+          </div>
+        </div>
+        <div class="rapport-card-body">
+          <div class="form-row">
+            <div class="form-group">
+              <label class="form-label">Statut membre</label>
+              <select id="selStatutMembres" class="form-select">
+                <option value="">Tous</option>
+                <option>Actif</option><option>Inactif</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Catégorie</label>
+              <select id="selCategorieMembres" class="form-select">
+                <option value="">Toutes</option>
+                <option>Bureau exécutif</option>
+                <option>Membre ordinaire</option>
+                <option>Membre fondateur</option>
+                <option>Membre honoraire</option>
+                <option>Conseiller</option>
+              </select>
+            </div>
+          </div>
+          <button class="btn-generate btn-blue" onclick="genRapportMembres()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+            Générer & Imprimer
+          </button>
+        </div>
+      </div>
+
+      <!-- 2. Cotisations par période -->
+      <div class="rapport-card">
+        <div class="rapport-card-header">
+          <div class="rapport-card-icon" style="background:#dcfce7">💵</div>
+          <div>
+            <div class="rapport-card-title">Cotisations par période</div>
+            <div class="rapport-card-desc">État des cotisations pour un mois donné</div>
+          </div>
+        </div>
+        <div class="rapport-card-body">
+          <div class="form-row">
+            <div class="form-group">
+              <label class="form-label">Mois</label>
+              <select id="selMoisCotis" class="form-select">
+                <option value="1">Janvier</option><option value="2">Février</option><option value="3">Mars</option>
+                <option value="4">Avril</option><option value="5">Mai</option><option value="6">Juin</option>
+                <option value="7">Juillet</option><option value="8">Août</option><option value="9">Septembre</option>
+                <option value="10">Octobre</option><option value="11">Novembre</option><option value="12">Décembre</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Année</label>
+              <select id="selAnneeCotis" class="form-select year-sel"></select>
+            </div>
+          </div>
+          <button class="btn-generate btn-green" onclick="genRapportCotisations()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+            Générer & Imprimer
+          </button>
+        </div>
+      </div>
+
+      <!-- 3. Paiements -->
+      <div class="rapport-card">
+        <div class="rapport-card-header">
+          <div class="rapport-card-icon" style="background:#ffedd5">💳</div>
+          <div>
+            <div class="rapport-card-title">Rapport des paiements</div>
+            <div class="rapport-card-desc">Historique complet des paiements enregistrés</div>
+          </div>
+        </div>
+        <div class="rapport-card-body">
+          <div class="form-row">
+            <div class="form-group">
+              <label class="form-label">Année</label>
+              <select id="selAnneePai" class="form-select year-sel"></select>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Statut</label>
+              <select id="selStatutPai" class="form-select">
+                <option value="">Tous</option>
+                <option>Confirmé</option><option>En attente</option><option>Annulé</option>
+              </select>
+            </div>
+          </div>
+          <button class="btn-generate btn-orange" onclick="genRapportPaiements()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+            Générer & Imprimer
+          </button>
+        </div>
+      </div>
+
+      <!-- 4. Impayés -->
+      <div class="rapport-card">
+        <div class="rapport-card-header">
+          <div class="rapport-card-icon" style="background:#fee2e2">⚠️</div>
+          <div>
+            <div class="rapport-card-title">Rapport des impayés</div>
+            <div class="rapport-card-desc">Membres en retard ou non payés à recouvrer</div>
+          </div>
+        </div>
+        <div class="rapport-card-body">
+          <div class="form-row">
+            <div class="form-group">
+              <label class="form-label">Mois (optionnel)</label>
+              <select id="selMoisImpaye" class="form-select">
+                <option value="">Tous les mois</option>
+                <option value="1">Janvier</option><option value="2">Février</option><option value="3">Mars</option>
+                <option value="4">Avril</option><option value="5">Mai</option><option value="6">Juin</option>
+                <option value="7">Juillet</option><option value="8">Août</option><option value="9">Septembre</option>
+                <option value="10">Octobre</option><option value="11">Novembre</option><option value="12">Décembre</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Année</label>
+              <select id="selAnneeImpaye" class="form-select year-sel"></select>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Type</label>
+              <select id="selTypeImpaye" class="form-select">
+                <option value="">Tous impayés</option>
+                <option value="En retard">En retard</option>
+                <option value="Non payé">Non payé</option>
+              </select>
+            </div>
+          </div>
+          <button class="btn-generate btn-red" onclick="genRapportImpayés()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+            Générer & Imprimer
+          </button>
+        </div>
+      </div>
+
+      <!-- 5. Rapport annuel complet (pleine largeur) -->
+      <div class="rapport-card" style="grid-column:1/-1">
+        <div class="rapport-card-header">
+          <div class="rapport-card-icon" style="background:#ede9fe">📋</div>
+          <div>
+            <div class="rapport-card-title">Rapport annuel complet</div>
+            <div class="rapport-card-desc">Bilan complet de l'exercice : membres, cotisations, paiements, taux de recouvrement mensuel</div>
+          </div>
+        </div>
+        <div class="rapport-card-body">
+          <div class="form-row">
+            <div class="form-group" style="max-width:160px">
+              <label class="form-label">Exercice</label>
+              <select id="selAnneeAnnuel" class="form-select year-sel"></select>
+            </div>
+            <button class="btn-generate btn-purple" style="margin-top:auto" onclick="genRapportAnnuel()">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+              Générer le rapport annuel complet
+            </button>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+  <footer class="page-footer">© 2026 APCF — Tous droits réservés.</footer>
+</div>
+
+<div class="toast" id="toast"></div>
+</body>
+</html>

@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>APCF Gestion+ — Tableau de bord</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+
+<script type="module">
+  import { initializeApp }   from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+  import { getFirestore, collection, getDocs }
+    from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+  import { getAuth, onAuthStateChanged, signOut }
+    from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+
+  // 🔑 REMPLACE CES VALEURS PAR TES CLÉS FIREBASE
+  const firebaseConfig = {
+    apiKey: "AIzaSyCvPl-j3UE00QghY-68X52LGLS-CAkLHoE",
+    authDomain: "comptabilite-616ad.firebaseapp.com",
+    projectId: "comptabilite-616ad",
+    storageBucket: "comptabilite-616ad.firebasestorage.app",
+    messagingSenderId: "188026509827",
+    appId: "1:188026509827:web:4eccb5a772acb094c64c36"
+  };
+
+  const app  = initializeApp(firebaseConfig);
+  const db   = getFirestore(app);
+  const auth = getAuth(app);
+
+  const MOIS_FR = ["Janvier","Février","Mars","Avril","Mai","Juin",
+                   "Juillet","Août","Septembre","Octobre","Novembre","Décembre"];
+
+  // ══════════════════════════════════════
+  // AUTH GUARD
+  // ══════════════════════════════════════
+  onAuthStateChanged(auth, user => {
+    if (!user) { window.location.href = "index.html"; return; }
+    const session = JSON.parse(sessionStorage.getItem("apcf_user")||"{}");
+    const nom  = session.prenom ? `${session.prenom} ${session.nom}` : user.email;
+    const init = session.prenom ? `${session.prenom[0]}${session.nom?.[0]||""}`.toUpperCase() : user.email[0].toUpperCase();
+    document.getElementById("userDisplayName").textContent = nom;
+    document.getElementById("userAvatar").textContent      = init;
+    document.getElementById("userRoleLabel").textContent   = session.role || "Utilisateur";
+    loadAll();
+  });
+
+  window.doLogout = async function() {
+    await signOut(auth);
+    sessionStorage.removeItem("apcf_user");
+    window.location.href = "index.html";
+  };
+
+  // ══════════════════════════════════════
+  // CHARGEMENT DONNÉES FIREBASE
+  // ══════════════════════════════════════
+  async function loadAll() {
+    try {
+      const [mSnap, cSnap, pSnap] = await Promise.all([
+        getDocs(collection(db,"membres")),
+        getDocs(collection(db,"cotisations")),
+        getDocs(collection(db,"paiements"))
+      ]);
+
+      const membres     = mSnap.docs.map(d=>({id:d.id,...d.data()}));
+      const cotisations = cSnap.docs.map(d=>({id:d.id,...d.data()}));
+      const paiements   = pSnap.docs.map(d=>({id:d.id,...d.data()}));
+
+      const now    = new Date();
+      const moisC  = now.getMonth()+1;
+      const anneeC = now.getFullYear();
+
+      // ── KPIs ──
+      const total   = membres.length;
+      const ajour   = membres.filter(m=>m.statutCotisation==="À jour").length;
+      const retard  = membres.filter(m=>m.statutCotisation==="En retard").length;
+      const nonPaye = membres.filter(m=>m.statutCotisation==="Non payé").length;
+      const collecte= paiements
+        .filter(p=>p.statut==="Confirmé"&&p.mois===moisC&&p.annee===anneeC)
+        .reduce((s,p)=>s+(Number(p.montant)||0),0);
+      const objectif= total*5000;
+      const pct     = objectif ? Math.min(Math.round(collecte/objectif*100),100) : 0;
+
+      set("kpiTotal",    total||"0");
+      set("kpiAjour",    ajour||"0");
+      set("kpiRetard",   retard||"0");
+      set("kpiNonPaye",  nonPaye||"0");
+      set("kpiCollecte", collecte.toLocaleString("fr-FR")+" FCFA");
+      set("kpiObjectif", `Objectif : ${objectif.toLocaleString("fr-FR")} FCFA`);
+      set("kpiPct",      pct+"%");
+      set("kpiAjourPct", total?`${Math.round(ajour/total*100)}% des membres`:"—");
+      set("kpiRetardPct",total?`${Math.round(retard/total*100)}% des membres`:"—");
+      set("kpiNonPayePct",total?`${Math.round(nonPaye/total*100)}% des membres`:"—");
+      document.getElementById("kpiBar").style.width = pct+"%";
+
+      // ── Table membres ──
+      renderMembresTable(membres.slice(0,8));
+
+      // ── Détail 1er membre ──
+      if (membres.length) renderMemberDetail(membres[0]);
+      else showEmptyDetail();
+
+      // ── Donut ──
+      renderDonut(ajour, retard, nonPaye);
+
+      // ── Vue cotisations ce mois ──
+      const cMois  = cotisations.filter(c=>c.mois===moisC&&c.annee===anneeC);
+      const cAjour = cMois.filter(c=>c.statut==="Payé").length;
+      const cRet   = cMois.filter(c=>c.statut==="En retard").length;
+      set("ovCollecte",  collecte.toLocaleString("fr-FR")+" FCFA");
+      set("ovObjectif",  objectif.toLocaleString("fr-FR")+" FCFA");
+      set("ovAjour",     cAjour);
+      set("ovRetard",    cRet);
+      set("ovAjourPct",  total?Math.round(cAjour/total*100)+"%":"—");
+      set("ovRetardPct", total?Math.round(cRet/total*100)+"%":"—");
+      set("kpiPctLabel", pct+"%");
+      document.getElementById("ovBar").style.width = pct+"%";
+
+      // ── Derniers paiements ──
+      const derniers = paiements
+        .filter(p=>p.statut==="Confirmé")
+        .sort((a,b)=>(b.createdAt?.seconds||0)-(a.createdAt?.seconds||0))
+        .slice(0,4);
+      renderDerniersPaiements(derniers, membres);
+
+      // ── Retards ──
+      const enRetard = cotisations
+        .filter(c=>c.statut!=="Payé")
+        .sort((a,b)=>(b.mois||0)-(a.mois||0))
+        .slice(0,3);
+      renderRetards(enRetard, membres);
+
+    } catch(e) { console.error("Erreur dashboard :", e); }
+  }
+
+  function set(id,val){ const el=document.getElementById(id); if(el) el.textContent=val; }
+
+  const AV_COLORS=["#3b82f6","#22c55e","#f97316","#a855f7","#ec4899","#14b8a6","#eab308","#ef4444"];
+  function ac(n){let h=0;for(let c of (n||"x"))h=(h*31+c.charCodeAt(0))&0xffffffff;return AV_COLORS[Math.abs(h)%AV_COLORS.length];}
+  function ini(nom,prenom){return((nom?.[0]||"")+(prenom?.[0]||"")).toUpperCase()||"?";}
+
+  // ── Table membres ──
+  function renderMembresTable(membres) {
+    const tbody = document.getElementById("membresTableBody");
+    if (!membres.length) {
+      tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:40px;color:#94a3b8">
+        <div style="font-size:32px;margin-bottom:8px">👥</div>
+        <div style="font-weight:600;font-size:14px">Aucun membre enregistré</div>
+        <div style="font-size:12px;margin-top:6px">
+          <a href="membres.html" style="color:#2563eb;font-weight:600;text-decoration:none">→ Ajouter votre premier membre</a>
+        </div>
+      </td></tr>`;
+      return;
+    }
+    tbody.innerHTML = membres.map((m,i)=>{
+      const color=ac(`${m.nom||""}${m.prenom||""}`);
+      const init=ini(m.nom,m.prenom);
+      let bc="badge-ok",bl="À jour";
+      if(m.statutCotisation==="En retard"){bc="badge-late";bl="En retard";}
+      else if(m.statutCotisation==="Non payé"){bc="badge-unpaid";bl="Non payé";}
+      return `<tr style="cursor:pointer" onclick="selectMember('${m.id}')">
+        <td>${i+1}</td>
+        <td><div style="display:flex;align-items:center;gap:8px">
+          <div class="member-avatar" style="background:${color}">${init}</div>
+          <div><div style="font-weight:600">${m.nom||""} ${m.prenom||""}</div>
+          <div style="font-size:11px;color:#94a3b8">${m.email||""}</div></div>
+        </div></td>
+        <td>${m.telephone||"—"}</td>
+        <td>${m.fonction||"—"}</td>
+        <td>${m.dateInscription||"—"}</td>
+        <td><span class="badge badge-active">Actif</span></td>
+        <td><span class="badge ${bc}">${bl}</span></td>
+        <td><div class="action-btns">
+          <a href="membres.html" class="action-btn view" title="Voir">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+          </a>
+        </div></td>
+      </tr>`;
+    }).join("");
+    window._dashMembers = membres;
+  }
+
+  window.selectMember = function(id) {
+    const m=(window._dashMembers||[]).find(x=>x.id===id);
+    if(m) renderMemberDetail(m);
+  };
+
+  // ── Détail membre ──
+  function renderMemberDetail(m) {
+    document.getElementById("detailAvatar").textContent   = ini(m.nom,m.prenom);
+    document.getElementById("detailAvatar").style.background = ac(`${m.nom||""}${m.prenom||""}`);
+    document.getElementById("detailNom").textContent      = `${m.nom||""} ${m.prenom||""}`;
+    document.getElementById("detailFonction").textContent = m.fonction||"—";
+    document.getElementById("detailDepuis").textContent   = m.dateInscription?`Membre depuis le ${m.dateInscription}`:"";
+    document.getElementById("detailTel").textContent      = m.telephone||"—";
+    document.getElementById("detailEmail").textContent    = m.email||"—";
+    document.getElementById("detailNaissance").textContent= m.dateNaissance||"—";
+    document.getElementById("detailAdresse").textContent  = m.adresse||"—";
+    document.getElementById("detailCategorie").textContent= m.categorie||"—";
+  }
+
+  function showEmptyDetail() {
+    document.getElementById("detailNom").textContent = "Aucun membre";
+    document.getElementById("detailFonction").textContent = "Ajoutez un membre pour voir ses détails ici";
+    document.getElementById("detailAvatar").textContent = "👤";
+    document.getElementById("detailAvatar").style.background = "#e2e8f0";
+    document.getElementById("detailAvatar").style.color = "#94a3b8";
+  }
+
+  // ── Donut ──
+  function renderDonut(ajour, retard, nonPaye) {
+    const total=ajour+retard+nonPaye||1;
+    const r=14, circ=2*Math.PI*r;
+    const p1=circ*(ajour/total), p2=circ*(retard/total), p3=circ*(nonPaye/total);
+    document.getElementById("donutAjour").setAttribute("stroke-dasharray",`${p1} ${circ-p1}`);
+    document.getElementById("donutAjour").setAttribute("stroke-dashoffset","0");
+    document.getElementById("donutRetard").setAttribute("stroke-dasharray",`${p2} ${circ-p2}`);
+    document.getElementById("donutRetard").setAttribute("stroke-dashoffset",`${-p1}`);
+    document.getElementById("donutNonPaye").setAttribute("stroke-dasharray",`${p3} ${circ-p3}`);
+    document.getElementById("donutNonPaye").setAttribute("stroke-dashoffset",`${-(p1+p2)}`);
+    set("lgAjour",  `${ajour} (${Math.round(ajour/total*100)}%)`);
+    set("lgRetard", `${retard} (${Math.round(retard/total*100)}%)`);
+    set("lgNonPaye",`${nonPaye} (${Math.round(nonPaye/total*100)}%)`);
+  }
+
+  // ── Derniers paiements ──
+  function renderDerniersPaiements(paiements, membres) {
+    const tbody=document.getElementById("derniersPaiBody");
+    if (!paiements.length) {
+      tbody.innerHTML=`<tr><td colspan="5" style="text-align:center;padding:20px;color:#94a3b8;font-size:12px">
+        Aucun paiement enregistré — <a href="paiements.html" style="color:#2563eb;font-weight:600;text-decoration:none">Enregistrer un paiement</a>
+      </td></tr>`;
+      return;
+    }
+    tbody.innerHTML = paiements.map(p=>{
+      const m=membres.find(x=>x.id===p.membreId);
+      return `<tr>
+        <td style="font-weight:600;font-size:12.5px">${m?`${m.nom||""} ${m.prenom||""}`:"—"}</td>
+        <td style="font-size:12px;color:#64748b">${p.mois&&p.annee?`${MOIS_FR[p.mois-1]} ${p.annee}`:"—"}</td>
+        <td style="font-weight:700;font-size:12.5px">${p.montant?Number(p.montant).toLocaleString("fr-FR")+" FCFA":"—"}</td>
+        <td style="font-size:12px;color:#64748b">${p.datePaiement||"—"}</td>
+        <td><span class="badge badge-ok" style="font-size:10.5px">Payé</span></td>
+      </tr>`;
+    }).join("");
+  }
+
+  // ── Retards ──
+  function renderRetards(cotisations, membres) {
+    const container=document.getElementById("retardsList");
+    if (!cotisations.length) {
+      container.innerHTML=`<div style="text-align:center;padding:16px;color:#94a3b8;font-size:12px">🎉 Aucune cotisation en retard !</div>`;
+      return;
+    }
+    container.innerHTML = cotisations.map(c=>{
+      const m=membres.find(x=>x.id===c.membreId);
+      const nom=m?`${m.nom||""} ${m.prenom||""}`:"Inconnu";
+      const color=m?ac(`${m.nom||""}${m.prenom||""}`):"#94a3b8";
+      const init=m?ini(m.nom,m.prenom):"?";
+      return `<div class="late-item">
+        <div class="late-avatar" style="background:${color}">${init}</div>
+        <div class="late-info">
+          <div class="late-name">${nom}</div>
+          <div class="late-period">${c.mois&&c.annee?`${MOIS_FR[(c.mois||1)-1]} ${c.annee}`:"—"}</div>
+        </div>
+        <span class="late-status-badge ${c.statut==="En retard"?"late-late":"late-unpaid"}">${c.statut}</span>
+      </div>`;
+    }).join("");
+  }
+</script>
+
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --sidebar-bg:#0f1b2d; --sidebar-hover:#1a2d47;
+    --accent-blue:#2563eb; --accent-green:#16a34a; --accent-orange:#ea580c;
+    --accent-red:#dc2626; --accent-purple:#7c3aed;
+    --bg:#f1f5f9; --surface:#fff; --border:#e2e8f0;
+    --text-primary:#0f172a; --text-secondary:#64748b; --text-muted:#94a3b8;
+    --status-ok:#16a34a; --status-ok-bg:#dcfce7;
+    --status-late:#d97706; --status-late-bg:#fef3c7;
+    --status-unpaid:#dc2626; --status-unpaid-bg:#fee2e2;
+    --status-active:#2563eb; --status-active-bg:#dbeafe;
+  }
+  body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text-primary);display:flex;min-height:100vh;font-size:14px;}
+  .sidebar{width:220px;min-width:220px;background:var(--sidebar-bg);display:flex;flex-direction:column;position:fixed;top:0;left:0;height:100vh;z-index:100;overflow-y:auto;}
+  .sidebar-logo{padding:20px 18px 16px;display:flex;align-items:center;gap:10px;border-bottom:1px solid rgba(255,255,255,0.07);}
+  .logo-icon{width:42px;height:42px;background:linear-gradient(135deg,#f59e0b,#ea580c);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;}
+  .logo-text{color:#fff;}.logo-text strong{display:block;font-size:15px;font-weight:700;}.logo-text span{font-size:10px;color:#22c55e;font-weight:600;text-transform:uppercase;letter-spacing:1px;}
+  .sidebar-subtitle{padding:10px 18px 14px;font-size:10px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.8px;}
+  .nav-item{display:flex;align-items:center;gap:10px;padding:10px 18px;color:#94a3b8;text-decoration:none;font-size:13.5px;font-weight:500;cursor:pointer;transition:background 0.15s,color 0.15s;}
+  .nav-item:hover{background:var(--sidebar-hover);color:#e2e8f0;}.nav-item.active{background:var(--accent-blue);color:#fff;}
+  .nav-item svg{width:17px;height:17px;flex-shrink:0;}
+  .sidebar-footer{margin-top:auto;border-top:1px solid rgba(255,255,255,0.07);}
+  .year-selector{margin:12px 14px;background:rgba(255,255,255,0.07);border-radius:8px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;}
+  .year-selector .label{font-size:10px;color:#64748b;text-transform:uppercase;}.year-selector .year{font-size:16px;font-weight:700;color:#fff;}
+  .logout-btn{display:flex;align-items:center;gap:10px;padding:12px 18px 16px;color:#ef4444;font-size:13px;font-weight:500;cursor:pointer;background:none;border:none;font-family:inherit;width:100%;}
+  .logout-btn:hover{color:#fca5a5;}.logout-btn svg{width:16px;height:16px;}
+  .main{margin-left:220px;flex:1;display:flex;flex-direction:column;min-height:100vh;}
+  .topbar{background:var(--surface);border-bottom:1px solid var(--border);padding:0 28px;height:58px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:50;}
+  .topbar-left{display:flex;align-items:center;gap:12px;}.topbar-left button{background:none;border:none;cursor:pointer;color:var(--text-secondary);padding:4px;}
+  .topbar-title{font-size:18px;font-weight:700;}.topbar-right{display:flex;align-items:center;gap:14px;}
+  .notif-btn{position:relative;background:none;border:none;cursor:pointer;color:var(--text-secondary);padding:6px;}.notif-btn svg{width:22px;height:22px;}
+  .notif-badge{position:absolute;top:2px;right:2px;background:#ef4444;color:#fff;font-size:9px;font-weight:700;width:16px;height:16px;border-radius:50%;display:flex;align-items:center;justify-content:center;}
+  .user-chip{display:flex;align-items:center;gap:8px;cursor:pointer;padding:4px 10px 4px 4px;border-radius:24px;border:1px solid var(--border);background:#f8fafc;}
+  .user-avatar{width:32px;height:32px;background:var(--accent-blue);border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:700;}
+  .user-name{font-size:12px;font-weight:600;}.user-role{font-size:10px;color:var(--text-muted);}
+  .content{padding:24px 28px;display:flex;gap:22px;flex:1;}
+  .content-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:20px;}
+  .content-side{width:290px;min-width:290px;display:flex;flex-direction:column;gap:18px;}
+  .stat-cards{display:grid;grid-template-columns:repeat(4,1fr) 1.1fr;gap:14px;}
+  .stat-card{background:var(--surface);border-radius:12px;padding:16px;display:flex;align-items:center;gap:12px;box-shadow:0 1px 3px rgba(0,0,0,0.06);}
+  .stat-icon{width:44px;height:44px;border-radius:10px;display:flex;align-items:center;justify-content:center;flex-shrink:0;}
+  .stat-icon svg{width:22px;height:22px;}
+  .stat-icon.blue{background:#dbeafe;color:#2563eb;}.stat-icon.green{background:#dcfce7;color:#16a34a;}
+  .stat-icon.orange{background:#ffedd5;color:#ea580c;}.stat-icon.red{background:#fee2e2;color:#dc2626;}.stat-icon.purple{background:#ede9fe;color:#7c3aed;}
+  .stat-body{flex:1;min-width:0;}
+  .stat-label{font-size:11px;color:var(--text-secondary);font-weight:500;margin-bottom:2px;}
+  .stat-value{font-size:22px;font-weight:700;line-height:1.1;}.stat-value.purple{color:#7c3aed;}
+  .stat-sub{font-size:10.5px;color:var(--text-muted);margin-top:2px;}
+  .stat-progress{margin-top:6px;}
+  .progress-bar{height:6px;background:#e2e8f0;border-radius:99px;overflow:hidden;}
+  .progress-fill{height:100%;background:#7c3aed;border-radius:99px;transition:width 0.8s ease;}
+  .section-card{background:var(--surface);border-radius:12px;box-shadow:0 1px 3px rgba(0,0,0,0.06);overflow:hidden;}
+  .section-header{padding:16px 18px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);gap:12px;}
+  .section-title{font-size:15px;font-weight:700;}
+  .search-box{display:flex;align-items:center;gap:8px;background:#f8fafc;border:1px solid var(--border);border-radius:8px;padding:7px 12px;flex:1;max-width:280px;}
+  .search-box svg{color:var(--text-muted);width:15px;height:15px;flex-shrink:0;}
+  .search-box input{border:none;background:none;outline:none;font-size:13px;color:var(--text-primary);width:100%;font-family:inherit;}
+  .btn-primary{display:flex;align-items:center;gap:6px;background:var(--accent-blue);color:#fff;border:none;border-radius:8px;padding:8px 14px;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;font-family:inherit;transition:background 0.15s;text-decoration:none;}
+  .btn-primary:hover{background:#1d4ed8;}.btn-primary svg{width:15px;height:15px;}
+  table{width:100%;border-collapse:collapse;}
+  thead th{padding:10px 14px;text-align:left;font-size:11.5px;font-weight:600;color:var(--text-secondary);background:#f8fafc;border-bottom:1px solid var(--border);text-transform:uppercase;letter-spacing:0.4px;}
+  tbody tr{border-bottom:1px solid #f1f5f9;transition:background 0.1s;}tbody tr:hover{background:#f8fafc;}
+  tbody td{padding:11px 14px;font-size:13px;vertical-align:middle;}
+  .member-avatar{width:30px;height:30px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;color:#fff;flex-shrink:0;}
+  .badge{display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:99px;font-size:11.5px;font-weight:600;}
+  .badge-active{background:var(--status-active-bg);color:var(--status-active);}
+  .badge-ok{background:var(--status-ok-bg);color:var(--status-ok);}
+  .badge-late{background:var(--status-late-bg);color:var(--status-late);}
+  .badge-unpaid{background:var(--status-unpaid-bg);color:var(--status-unpaid);}
+  .action-btns{display:flex;gap:6px;}
+  .action-btn{width:28px;height:28px;border-radius:6px;border:none;cursor:pointer;display:flex;align-items:center;justify-content:center;text-decoration:none;}
+  .action-btn svg{width:13px;height:13px;}
+  .action-btn.view{background:#dbeafe;color:#2563eb;}.action-btn:hover{filter:brightness(0.9);}
+  .table-footer{padding:12px 18px;display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--border);}
+  .entries-select{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary);}
+  .entries-select select{border:1px solid var(--border);border-radius:6px;padding:3px 6px;font-size:12px;font-family:inherit;}
+  .pagination{display:flex;gap:4px;}
+  .page-btn{min-width:30px;height:30px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text-secondary);font-size:12px;font-weight:500;cursor:pointer;display:flex;align-items:center;justify-content:center;font-family:inherit;padding:0 8px;}
+  .page-btn.active{background:var(--accent-blue);color:#fff;border-color:var(--accent-blue);}
+  .bottom-grid{display:grid;grid-template-columns:1fr 1fr;gap:20px;}
+  .overview-card{background:var(--surface);border-radius:12px;box-shadow:0 1px 3px rgba(0,0,0,0.06);padding:18px;}
+  .overview-title{font-size:14px;font-weight:700;margin-bottom:14px;}
+  .overview-stats{display:flex;gap:12px;margin-bottom:14px;}
+  .ov-item{flex:1;}
+  .ov-item-icon{width:36px;height:36px;border-radius:8px;display:flex;align-items:center;justify-content:center;margin-bottom:6px;}
+  .ov-item-icon svg{width:18px;height:18px;}
+  .ov-item-val{font-size:16px;font-weight:700;color:var(--accent-green);}
+  .ov-item-val.orange{color:var(--accent-orange);}
+  .ov-item-label{font-size:11px;color:var(--text-secondary);font-weight:500;}
+  .ov-item-sub{font-size:10px;color:var(--text-muted);}
+  .ov-progress{margin-top:10px;}
+  .ov-progress-label{display:flex;justify-content:space-between;font-size:11px;color:var(--text-secondary);margin-bottom:4px;}
+  .ov-progress .progress-bar{height:7px;}
+  .ov-progress .progress-fill{background:linear-gradient(90deg,#2563eb,#06b6d4);}
+  .payments-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;}
+  .payments-table{width:100%;font-size:12.5px;}
+  .payments-table th{font-size:11px;color:var(--text-muted);font-weight:600;text-align:left;padding:0 0 8px;text-transform:uppercase;letter-spacing:0.4px;}
+  .payments-table td{padding:7px 0;border-bottom:1px solid #f1f5f9;vertical-align:middle;}
+  .view-link{font-size:12px;color:var(--accent-blue);font-weight:600;text-decoration:none;}
+  .member-detail-card{background:var(--surface);border-radius:12px;box-shadow:0 1px 3px rgba(0,0,0,0.06);padding:18px;}
+  .member-detail-title{font-size:13px;font-weight:700;margin-bottom:14px;}
+  .member-profile{display:flex;align-items:center;gap:10px;margin-bottom:14px;}
+  .member-big-avatar{width:46px;height:46px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:700;color:#fff;flex-shrink:0;}
+  .member-profile-name{font-size:14px;font-weight:700;}
+  .member-profile-role{font-size:11px;color:var(--text-secondary);}
+  .member-info-list{display:flex;flex-direction:column;gap:9px;}
+  .member-info-row{display:flex;align-items:flex-start;gap:8px;font-size:12px;}
+  .member-info-row svg{width:14px;height:14px;color:var(--text-muted);margin-top:1px;flex-shrink:0;}
+  .member-info-val{color:var(--text-primary);font-weight:500;}
+  .member-info-label{color:var(--text-muted);font-size:10.5px;}
+  .btn-outline{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;margin-top:14px;padding:9px;border:1px solid var(--border);border-radius:8px;background:none;font-size:12.5px;font-weight:600;color:var(--accent-blue);cursor:pointer;font-family:inherit;text-decoration:none;}
+  .btn-outline:hover{background:#f0f7ff;}.btn-outline svg{width:14px;height:14px;}
+  .donut-card{background:var(--surface);border-radius:12px;box-shadow:0 1px 3px rgba(0,0,0,0.06);padding:18px;}
+  .donut-title{font-size:13px;font-weight:700;margin-bottom:14px;}
+  .donut-wrapper{display:flex;align-items:center;gap:16px;}
+  .donut-legend{flex:1;display:flex;flex-direction:column;gap:6px;}
+  .legend-item{display:flex;align-items:center;gap:7px;font-size:11.5px;}
+  .legend-dot{width:10px;height:10px;border-radius:50%;flex-shrink:0;}
+  .legend-label{color:var(--text-secondary);flex:1;}
+  .legend-val{font-weight:700;font-size:11px;}
+  .late-card{background:var(--surface);border-radius:12px;box-shadow:0 1px 3px rgba(0,0,0,0.06);padding:18px;}
+  .late-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;}
+  .late-title{font-size:13px;font-weight:700;}
+  .late-item{display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid #f1f5f9;}
+  .late-item:last-child{border-bottom:none;}
+  .late-avatar{width:30px;height:30px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;color:#fff;flex-shrink:0;}
+  .late-info{flex:1;min-width:0;}
+  .late-name{font-size:12px;font-weight:600;}
+  .late-period{font-size:10.5px;color:var(--text-muted);}
+  .late-status-badge{font-size:10.5px;font-weight:600;padding:2px 8px;border-radius:99px;white-space:nowrap;}
+  .late-late{background:var(--status-late-bg);color:var(--status-late);}
+  .late-unpaid{background:var(--status-unpaid-bg);color:var(--status-unpaid);}
+  .page-footer{text-align:center;padding:14px;font-size:11.5px;color:var(--text-muted);border-top:1px solid var(--border);background:var(--surface);margin-top:auto;}
+</style>
+</head>
+<body>
+
+<aside class="sidebar">
+  <div class="sidebar-logo">
+    <div class="logo-icon">🏦</div>
+    <div class="logo-text"><strong>APCF</strong><span>Members Manager</span></div>
+  </div>
+  <div class="sidebar-subtitle">Système de gestion des membres</div>
+  <a class="nav-item active" href="dashboard.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Tableau de bord</a>
+  <a class="nav-item" href="membres.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Membres</a>
+  <a class="nav-item" href="cotisation.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>Cotisations</a>
+  <a class="nav-item" href="paiements.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>Paiements</a>
+  <a class="nav-item" href="categories.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>Catégories</a>
+  <a class="nav-item" href="statistiques.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>Statistiques</a>
+  <a class="nav-item" href="rapports.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>Rapports</a>
+  <a class="nav-item" href="parametres.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M4.93 4.93a10 10 0 0 0 0 14.14"/></svg>Paramètres</a>
+  <a class="nav-item" href="utilisateurs.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>Utilisateurs</a>
+  <div class="sidebar-footer">
+    <div class="year-selector">
+      <div><div class="label">Exercice en cours</div><div class="year">2026</div></div>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><polyline points="6 9 12 15 18 9"/></svg>
+    </div>
+    <button class="logout-btn" onclick="doLogout()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+      Déconnexion
+    </button>
+  </div>
+</aside>
+
+<div class="main">
+  <header class="topbar">
+    <div class="topbar-left">
+      <button><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg></button>
+      <span class="topbar-title">Tableau de bord</span>
+    </div>
+    <div class="topbar-right">
+      <button class="notif-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span class="notif-badge">0</span></button>
+      <div class="user-chip">
+        <div class="user-avatar" id="userAvatar">—</div>
+        <div class="user-info">
+          <div class="user-name" id="userDisplayName">Chargement…</div>
+          <div class="user-role" id="userRoleLabel">—</div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <div class="content">
+    <div class="content-main">
+
+      <!-- STAT CARDS -->
+      <div class="stat-cards">
+        <div class="stat-card">
+          <div class="stat-icon blue"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></div>
+          <div class="stat-body"><div class="stat-label">Total des membres</div><div class="stat-value" id="kpiTotal">0</div><div class="stat-sub">Tous les membres enregistrés</div></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-icon green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg></div>
+          <div class="stat-body"><div class="stat-label">Membres à jour</div><div class="stat-value" id="kpiAjour">0</div><div class="stat-sub" id="kpiAjourPct">—</div></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-icon orange"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></div>
+          <div class="stat-body"><div class="stat-label">Membres en retard</div><div class="stat-value" id="kpiRetard">0</div><div class="stat-sub" id="kpiRetardPct">—</div></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-icon red"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg></div>
+          <div class="stat-body"><div class="stat-label">Membres non payés</div><div class="stat-value" id="kpiNonPaye">0</div><div class="stat-sub" id="kpiNonPayePct">—</div></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-icon purple"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div>
+          <div class="stat-body">
+            <div class="stat-label">Total cotisations (ce mois)</div>
+            <div class="stat-value purple" id="kpiCollecte">0 FCFA</div>
+            <div class="stat-sub" id="kpiObjectif">Objectif : 0 FCFA</div>
+            <div class="stat-progress">
+              <div class="progress-bar"><div class="progress-fill" id="kpiBar" style="width:0%"></div></div>
+              <div style="font-size:10px;color:var(--text-muted);margin-top:2px" id="kpiPct">0%</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TABLE MEMBRES -->
+      <div class="section-card">
+        <div class="section-header">
+          <span class="section-title">Liste des membres</span>
+          <div class="search-box">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="text" placeholder="Rechercher un membre...">
+          </div>
+          <a href="membres.html" class="btn-primary">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            Ajouter un membre
+          </a>
+        </div>
+        <table>
+          <thead>
+            <tr><th>N°</th><th>Nom & Prénom</th><th>Téléphone</th><th>Fonction</th><th>Date d'inscription</th><th>Statut</th><th>Statut cotisation</th><th>Actions</th></tr>
+          </thead>
+          <tbody id="membresTableBody">
+            <tr><td colspan="8" style="text-align:center;padding:40px;color:#94a3b8">
+              <div style="font-size:32px;margin-bottom:8px">👥</div>
+              <div style="font-weight:600">Chargement des données…</div>
+            </td></tr>
+          </tbody>
+        </table>
+        <div class="table-footer">
+          <div class="entries-select">Afficher <select><option>8</option><option>10</option><option>25</option></select> entrées</div>
+          <div class="pagination"><button class="page-btn active">1</button></div>
+        </div>
+      </div>
+
+      <!-- BOTTOM GRID -->
+      <div class="bottom-grid">
+        <div class="overview-card">
+          <div class="overview-title">Vue d'ensemble des cotisations (ce mois)</div>
+          <div class="overview-stats">
+            <div class="ov-item">
+              <div class="ov-item-icon" style="background:#dcfce7"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#16a34a" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></div>
+              <div class="ov-item-val" id="ovCollecte">0 FCFA</div>
+              <div class="ov-item-label">Montant collecté</div>
+            </div>
+            <div class="ov-item">
+              <div class="ov-item-icon" style="background:#dbeafe"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 8v4l3 3"/></svg></div>
+              <div class="ov-item-val orange" id="ovObjectif">0 FCFA</div>
+              <div class="ov-item-label">Montant objectif</div>
+            </div>
+            <div class="ov-item">
+              <div class="ov-item-icon" style="background:#dcfce7"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#16a34a" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg></div>
+              <div class="ov-item-val" id="ovAjour">0</div>
+              <div class="ov-item-label">Membres à jour</div>
+              <div class="ov-item-sub" id="ovAjourPct">—</div>
+            </div>
+            <div class="ov-item">
+              <div class="ov-item-icon" style="background:#ffedd5"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#ea580c" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></div>
+              <div class="ov-item-val orange" id="ovRetard">0</div>
+              <div class="ov-item-label">Membres en retard</div>
+              <div class="ov-item-sub" id="ovRetardPct">—</div>
+            </div>
+          </div>
+          <div class="ov-progress">
+            <div class="ov-progress-label"><span>Progression</span><span id="kpiPctLabel" style="font-weight:700;color:#2563eb">0%</span></div>
+            <div class="progress-bar"><div class="progress-fill" id="ovBar" style="width:0%"></div></div>
+          </div>
+        </div>
+        <div class="overview-card">
+          <div class="payments-header">
+            <span class="overview-title" style="margin-bottom:0">Derniers paiements enregistrés</span>
+            <a href="paiements.html" class="view-link">Voir tout</a>
+          </div>
+          <table class="payments-table">
+            <thead><tr><th>Membre</th><th>Mois</th><th>Montant</th><th>Date paiement</th><th>Statut</th></tr></thead>
+            <tbody id="derniersPaiBody">
+              <tr><td colspan="5" style="text-align:center;padding:20px;color:#94a3b8;font-size:12px">Chargement…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+    </div><!-- /content-main -->
+
+    <!-- SIDEBAR RIGHT -->
+    <div class="content-side">
+      <div class="member-detail-card">
+        <div class="member-detail-title">Détails du membre</div>
+        <div class="member-profile">
+          <div class="member-big-avatar" id="detailAvatar" style="background:#e2e8f0;color:#94a3b8;font-size:20px">👤</div>
+          <div>
+            <div class="member-profile-name" id="detailNom" style="color:#94a3b8">Aucun membre</div>
+            <div class="member-profile-role" id="detailFonction">Cliquez sur un membre pour voir ses détails</div>
+            <div style="font-size:10.5px;color:var(--text-muted);margin-top:2px" id="detailDepuis"></div>
+          </div>
+        </div>
+        <div class="member-info-list">
+          <div class="member-info-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07A19.5 19.5 0 0 1 4.83 12a19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 3.74 1h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg><div><div class="member-info-label">Téléphone</div><div class="member-info-val" id="detailTel">—</div></div></div>
+          <div class="member-info-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg><div><div class="member-info-label">Email</div><div class="member-info-val" id="detailEmail">—</div></div></div>
+          <div class="member-info-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg><div><div class="member-info-label">Date de naissance</div><div class="member-info-val" id="detailNaissance">—</div></div></div>
+          <div class="member-info-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg><div><div class="member-info-label">Adresse</div><div class="member-info-val" id="detailAdresse">—</div></div></div>
+          <div class="member-info-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg><div><div class="member-info-label">Catégorie</div><div class="member-info-val" id="detailCategorie">—</div></div></div>
+        </div>
+        <a href="membres.html" class="btn-outline">Voir le profil complet <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg></a>
+      </div>
+
+      <div class="donut-card">
+        <div class="donut-title">Répartition par statut de cotisation</div>
+        <div class="donut-wrapper">
+          <svg width="90" height="90" viewBox="0 0 36 36">
+            <circle cx="18" cy="18" r="14" fill="none" stroke="#e2e8f0" stroke-width="5"/>
+            <circle id="donutAjour"   cx="18" cy="18" r="14" fill="none" stroke="#16a34a" stroke-width="5" stroke-dasharray="0 88" transform="rotate(-90 18 18)"/>
+            <circle id="donutRetard"  cx="18" cy="18" r="14" fill="none" stroke="#f59e0b" stroke-width="5" stroke-dasharray="0 88" transform="rotate(-90 18 18)"/>
+            <circle id="donutNonPaye" cx="18" cy="18" r="14" fill="none" stroke="#dc2626" stroke-width="5" stroke-dasharray="0 88" transform="rotate(-90 18 18)"/>
+          </svg>
+          <div class="donut-legend">
+            <div class="legend-item"><div class="legend-dot" style="background:#16a34a"></div><span class="legend-label">À jour</span><span class="legend-val" id="lgAjour">0</span></div>
+            <div class="legend-item"><div class="legend-dot" style="background:#f59e0b"></div><span class="legend-label">En retard</span><span class="legend-val" id="lgRetard">0</span></div>
+            <div class="legend-item"><div class="legend-dot" style="background:#dc2626"></div><span class="legend-label">Non payé</span><span class="legend-val" id="lgNonPaye">0</span></div>
+          </div>
+        </div>
+        <a href="membres.html" class="btn-outline" style="margin-top:12px">Voir tous les membres →</a>
+      </div>
+
+      <div class="late-card">
+        <div class="late-header">
+          <span class="late-title">Cotisations à venir / en retard</span>
+          <a href="cotisations.html" class="view-link">Voir tout</a>
+        </div>
+        <div id="retardsList">
+          <div style="text-align:center;padding:16px;color:#94a3b8;font-size:12px">Chargement…</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <footer class="page-footer">© 2026 APCF — Tous droits réservés.</footer>
+</div>
+</body>
+</html>
