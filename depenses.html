@@ -15,7 +15,7 @@
   import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
   // 🔑 REMPLACE CES VALEURS PAR TES CLÉS FIREBASE
-  const firebaseConfig = {
+ const firebaseConfig = {
     apiKey: "AIzaSyCvPl-j3UE00QghY-68X52LGLS-CAkLHoE",
     authDomain: "comptabilite-616ad.firebaseapp.com",
     projectId: "comptabilite-616ad",
@@ -23,6 +23,7 @@
     messagingSenderId: "188026509827",
     appId: "1:188026509827:web:4eccb5a772acb094c64c36"
   };
+
   const app  = initializeApp(firebaseConfig);
   const db   = getFirestore(app);
   const auth = getAuth(app);
@@ -54,7 +55,7 @@
   // AUTH GUARD
   // ══════════════════════════════════════
   onAuthStateChanged(auth, user => {
-    if (!user) { window.location.href = "login.html"; return; }
+    if (!user) { window.location.href = "index.html"; return; }
     loadAll();
   });
 
@@ -586,7 +587,7 @@ tbody td{padding:10px 14px;font-size:13px;vertical-align:middle;}
   <a class="nav-item" href="utilisateurs.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>Utilisateurs</a>
   <div class="sidebar-footer">
     <div class="year-selector"><div><div class="label">Exercice en cours</div><div class="year">2026</div></div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><polyline points="6 9 12 15 18 9"/></svg></div>
-    <button class="logout-btn" onclick="window.location.href='login.html'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>Déconnexion</button>
+    <button class="logout-btn" onclick="window.location.href='index.html'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>Déconnexion</button>
   </div>
 </aside>
 
