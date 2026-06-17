@@ -6,15 +6,13 @@
 <title>APCF Gestion+ — Cotisations</title>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 
-<!-- ══════════════════════════════════════
-     FIREBASE SDK
-══════════════════════════════════════ -->
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
   import {
     getFirestore, collection, getDocs, addDoc, updateDoc,
-    deleteDoc, doc, query, orderBy, serverTimestamp, where
+    deleteDoc, doc, query, where, writeBatch, serverTimestamp
   } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+  import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
   // 🔑 REMPLACE CES VALEURS PAR TES CLÉS FIREBASE
  const firebaseConfig = {
@@ -26,20 +24,28 @@
     appId: "1:188026509827:web:4eccb5a772acb094c64c36"
   };
 
-  const app = initializeApp(firebaseConfig);
-  const db  = getFirestore(app);
+  const app  = initializeApp(firebaseConfig);
+  const db   = getFirestore(app);
+  const auth = getAuth(app);
 
-  // ── Constantes ──
   const MOIS_FR = ["Janvier","Février","Mars","Avril","Mai","Juin",
                    "Juillet","Août","Septembre","Octobre","Novembre","Décembre"];
 
-  // ── État global ──
-  let allCotisations  = [];
-  let allMembers      = [];
-  let filteredCotis   = [];
-  let currentPage     = 1;
-  let pageSize        = 10;
-  let editingId       = null;
+  let allMembers       = [];
+  let allCotisations   = [];
+  let filteredMembers  = [];   // ★ liste des MEMBRES (avec résumé) pour la vue principale
+  let currentPage      = 1;
+  let pageSize         = 15;
+  let selectedMembre   = null;
+  let editingId        = null;
+
+  // ══════════════════════════════════════
+  // AUTH GUARD
+  // ══════════════════════════════════════
+  onAuthStateChanged(auth, user => {
+    if (!user) { window.location.href = "login.html"; return; }
+    loadAll();
+  });
 
   // ══════════════════════════════════════
   // CHARGEMENT
@@ -47,649 +53,757 @@
   async function loadAll() {
     showLoader(true);
     try {
-      // Membres
-      const mSnap = await getDocs(collection(db, "membres"));
-      allMembers  = mSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+      const [mSnap, cSnap] = await Promise.all([
+        getDocs(collection(db,"membres")),
+        getDocs(collection(db,"cotisations"))
+      ]);
+      allMembers     = mSnap.docs.map(d=>({id:d.id,...d.data()}));
+      allCotisations = cSnap.docs.map(d=>({id:d.id,...d.data()}));
+    } catch(e) { showToast("Erreur : "+e.message,"error"); }
 
-      // Cotisations
-      let cSnap;
-      try {
-        cSnap = await getDocs(query(collection(db, "cotisations"), orderBy("createdAt","desc")));
-      } catch {
-        cSnap = await getDocs(collection(db, "cotisations"));
-      }
-      allCotisations = cSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-    } catch(e) {
-      showToast("Erreur de chargement : " + e.message, "error");
-    }
-    populateFilters();
-    applyFilters();
     renderStats();
+    applyFilters();
     showLoader(false);
   }
 
   // ══════════════════════════════════════
-  // FILTRES
+  // ★ GÉNÉRATION AUTOMATIQUE DES COTISATIONS
+  // Depuis la date d'inscription du membre jusqu'au mois courant
   // ══════════════════════════════════════
-  function populateFilters() {
-    const sel = document.getElementById("filterMois");
-    const years = [...new Set(allCotisations.map(c => c.annee).filter(Boolean))].sort((a,b)=>b-a);
-    const anneeSet = years.length ? years : [new Date().getFullYear()];
-    // Mois/année combos
-    const combos = [...new Set(allCotisations.map(c => `${c.annee}-${String(c.mois).padStart(2,"0")}`))].sort().reverse();
-    sel.innerHTML = `<option value="">Toutes les périodes</option>` +
-      combos.map(c => {
-        const [y, m] = c.split("-");
-        return `<option value="${c}">${MOIS_FR[+m-1]} ${y}</option>`;
-      }).join("");
+  async function genererCotisationsMembre(membre, montantDef=5000) {
+    if (!membre.dateInscription) return 0;
 
-    const selA = document.getElementById("filterAnnee");
-    selA.innerHTML = `<option value="">Toutes les années</option>` +
-      anneeSet.map(y => `<option value="${y}">${y}</option>`).join("");
+    // Parser la date d'inscription (DD/MM/YYYY ou YYYY-MM-DD)
+    let dateInscrit;
+    const parts = membre.dateInscription.split(/[-\/]/);
+    if (parts[0].length === 4) {
+      // YYYY-MM-DD
+      dateInscrit = new Date(parseInt(parts[0]), parseInt(parts[1])-1, 1);
+    } else {
+      // DD/MM/YYYY
+      dateInscrit = new Date(parseInt(parts[2]), parseInt(parts[1])-1, 1);
+    }
+
+    const now        = new Date();
+    const moisCourant= new Date(now.getFullYear(), now.getMonth(), 1);
+
+    // Cotisations déjà existantes pour ce membre
+    const existantes = allCotisations
+      .filter(c=>c.membreId===membre.id)
+      .map(c=>`${c.annee}-${String(c.mois).padStart(2,"0")}`);
+
+    const batch   = writeBatch(db);
+    let   created = 0;
+    const cursor  = new Date(dateInscrit);
+
+    while (cursor <= moisCourant) {
+      const mois  = cursor.getMonth()+1;
+      const annee = cursor.getFullYear();
+      const key   = `${annee}-${String(mois).padStart(2,"0")}`;
+
+      if (!existantes.includes(key)) {
+        const newRef = doc(collection(db,"cotisations"));
+        batch.set(newRef, {
+          membreId:     membre.id,
+          mois,
+          annee,
+          montant:      montantDef,
+          statut:       "Non payé",
+          datePaiement: "",
+          reference:    "",
+          notes:        "",
+          createdAt:    serverTimestamp()
+        });
+        created++;
+      }
+      cursor.setMonth(cursor.getMonth()+1);
+    }
+
+    if (created > 0) await batch.commit();
+    return created;
   }
 
-  function applyFilters() {
-    const search  = document.getElementById("searchInput").value.toLowerCase().trim();
-    const statut  = document.getElementById("filterStatut").value;
-    const periode = document.getElementById("filterMois").value;
-    const annee   = document.getElementById("filterAnnee").value;
+  // Générer pour TOUS les membres actifs
+  window.genererTousMembres = async function() {
+    const montant = Number(document.getElementById("montantDefaut").value)||5000;
+    const btn = document.getElementById("btnGenTous");
+    btn.disabled=true; btn.textContent="Génération…";
+    showLoader(true);
 
-    filteredCotis = allCotisations.filter(c => {
-      const membre = allMembers.find(m => m.id === c.membreId);
-      const nom    = membre ? `${membre.nom} ${membre.prenom}`.toLowerCase() : "";
-      const matchSearch  = !search  || nom.includes(search) || (c.reference||"").toLowerCase().includes(search);
-      const matchStatut  = !statut  || c.statut === statut;
-      const matchPeriode = !periode || `${c.annee}-${String(c.mois).padStart(2,"0")}` === periode;
-      const matchAnnee   = !annee   || String(c.annee) === annee;
-      return matchSearch && matchStatut && matchPeriode && matchAnnee;
-    });
+    let totalCrees = 0;
+    for (const m of allMembers.filter(m=>m.statut==="Actif"||!m.statut)) {
+      const n = await genererCotisationsMembre(m, montant);
+      totalCrees += n;
+    }
 
-    currentPage = 1;
-    renderTable();
-    renderStats();
-  }
+    await loadAll();
+    closeModal("genModal");
+    showToast(`✅ ${totalCrees} cotisation(s) créée(s) pour tous les membres !`);
+    btn.disabled=false; btn.textContent="Générer";
+  };
+
+  // Générer pour UN membre spécifique
+  window.genererPourMembre = async function(membreId) {
+    const m = allMembers.find(x=>x.id===membreId);
+    if (!m) return;
+    const montant = Number(document.getElementById("montantDefaut").value)||5000;
+    showLoader(true);
+    const n = await genererCotisationsMembre(m, montant);
+    await loadAll();
+    showToast(n>0 ? `✅ ${n} cotisation(s) générée(s) pour ${m.nom} ${m.prenom}` : `ℹ️ Toutes les cotisations existent déjà pour ${m.nom} ${m.prenom}`);
+    if (selectedMembre) openVueMembre(membreId);
+  };
 
   // ══════════════════════════════════════
   // STATS
   // ══════════════════════════════════════
   function renderStats() {
-    const total    = allCotisations.length;
-    const payees   = allCotisations.filter(c => c.statut === "Payé").length;
-    const enRetard = allCotisations.filter(c => c.statut === "En retard").length;
-    const nonPayees= allCotisations.filter(c => c.statut === "Non payé").length;
-    const montantTotal = allCotisations
-      .filter(c => c.statut === "Payé")
-      .reduce((s, c) => s + (Number(c.montant) || 0), 0);
+    const now   = new Date();
+    const moisC = now.getMonth()+1;
+    const anneeC= now.getFullYear();
 
-    document.getElementById("statTotal").textContent    = total;
-    document.getElementById("statPayees").textContent   = payees;
-    document.getElementById("statRetard").textContent   = enRetard;
-    document.getElementById("statNonPaye").textContent  = nonPayees;
-    document.getElementById("statMontant").textContent  = montantTotal.toLocaleString("fr-FR") + " FCFA";
+    const total    = allCotisations.length;
+    const payees   = allCotisations.filter(c=>c.statut==="Payé").length;
+    const retard   = allCotisations.filter(c=>c.statut==="En retard").length;
+    const nonPaye  = allCotisations.filter(c=>c.statut==="Non payé").length;
+    const montant  = allCotisations.filter(c=>c.statut==="Payé")
+                       .reduce((s,c)=>s+(Number(c.montant)||0),0);
+    const moisActuel = allCotisations.filter(c=>c.mois===moisC&&c.annee===anneeC);
+    const payeesMois = moisActuel.filter(c=>c.statut==="Payé").length;
+    const montantMois= moisActuel.filter(c=>c.statut==="Payé")
+                         .reduce((s,c)=>s+(Number(c.montant)||0),0);
+
+    set("statTotal",    total);
+    set("statPayees",   payees);
+    set("statRetard",   retard);
+    set("statNonPaye",  nonPaye);
+    set("statMontant",  montant.toLocaleString("fr-FR")+" FCFA");
+    set("statMoisLabel",`${MOIS_FR[moisC-1]} ${anneeC}`);
+    set("statMoisPayees", payeesMois);
+    set("statMoisMontant", montantMois.toLocaleString("fr-FR")+" FCFA");
   }
 
   // ══════════════════════════════════════
-  // RENDU TABLE
+  // ★ CALCUL DU RÉSUMÉ PAR MEMBRE
+  // ══════════════════════════════════════
+  function getResumeMembre(membreId) {
+    const cotisM = allCotisations.filter(c=>c.membreId===membreId);
+    const total   = cotisM.length;
+    const payees  = cotisM.filter(c=>c.statut==="Payé").length;
+    const retard  = cotisM.filter(c=>c.statut==="En retard").length;
+    const nonPaye = cotisM.filter(c=>c.statut==="Non payé").length;
+    const montantDu = cotisM.filter(c=>c.statut!=="Payé").reduce((s,c)=>s+(Number(c.montant)||0),0);
+    const montantPaye = cotisM.filter(c=>c.statut==="Payé").reduce((s,c)=>s+(Number(c.montant)||0),0);
+
+    // Dernière cotisation impayée (la plus ancienne d'abord, pour montrer depuis quand)
+    const impayées = cotisM.filter(c=>c.statut!=="Payé").sort((a,b)=>(a.annee*100+a.mois)-(b.annee*100+b.mois));
+    const plusAncienneImpayee = impayées[0]||null;
+
+    let statutGlobal="À jour", statutClass="badge-ok";
+    if (nonPaye>0) { statutGlobal="Non payé"; statutClass="badge-unpaid"; }
+    else if (retard>0) { statutGlobal="En retard"; statutClass="badge-late"; }
+    else if (total===0) { statutGlobal="Aucune cotisation"; statutClass="badge-active"; }
+
+    return { total, payees, retard, nonPaye, montantDu, montantPaye, statutGlobal, statutClass, plusAncienneImpayee };
+  }
+
+  // ══════════════════════════════════════
+  // FILTRES — sur la liste des MEMBRES
+  // ══════════════════════════════════════
+  function applyFilters() {
+    const search  = document.getElementById("searchInput").value.toLowerCase().trim();
+    const statut  = document.getElementById("filterStatut").value; // filtre sur statut global du membre
+
+    filteredMembers = allMembers.filter(m => {
+      const nom = `${m.nom||""} ${m.prenom||""}`.toLowerCase();
+      const matchSearch = !search || nom.includes(search) || (m.telephone||"").includes(search);
+      if (!matchSearch) return false;
+      if (!statut) return true;
+      const r = getResumeMembre(m.id);
+      return r.statutGlobal === statut;
+    });
+
+    // Trier : Non payé > En retard > À jour > Aucune cotisation, puis par nom
+    filteredMembers.sort((a,b)=>{
+      const ra=getResumeMembre(a.id), rb=getResumeMembre(b.id);
+      const ord={"Non payé":0,"En retard":1,"À jour":2,"Aucune cotisation":3};
+      const od=(ord[ra.statutGlobal]??4)-(ord[rb.statutGlobal]??4);
+      if (od!==0) return od;
+      return `${a.nom||""}${a.prenom||""}`.localeCompare(`${b.nom||""}${b.prenom||""}`);
+    });
+
+    currentPage=1;
+    renderTable();
+  }
+
+  // ══════════════════════════════════════
+  // RENDU TABLE — UNE LIGNE PAR MEMBRE
   // ══════════════════════════════════════
   function renderTable() {
     const tbody = document.getElementById("cotisTableBody");
-    const start = (currentPage - 1) * pageSize;
-    const page  = filteredCotis.slice(start, start + pageSize);
+    const start = (currentPage-1)*pageSize;
+    const page  = filteredMembers.slice(start, start+pageSize);
 
-    if (page.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:40px;color:var(--text-muted)">
-        <div style="font-size:32px;margin-bottom:8px">💰</div>
-        <div style="font-weight:600">Aucune cotisation trouvée</div>
-        <div style="font-size:12px;margin-top:4px">Modifie les filtres ou enregistre une nouvelle cotisation.</div>
+    if (!page.length) {
+      tbody.innerHTML=`<tr><td colspan="8" style="text-align:center;padding:40px;color:var(--text-muted)">
+        <div style="font-size:32px;margin-bottom:8px">👥</div>
+        <div style="font-weight:600">Aucun membre trouvé</div>
+        <div style="font-size:12px;margin-top:6px">Modifie ta recherche ou ajoute un membre depuis la page <strong>Membres</strong>.</div>
       </td></tr>`;
       renderPagination(); return;
     }
 
-    tbody.innerHTML = page.map((c, i) => {
-      const num    = start + i + 1;
-      const membre = allMembers.find(m => m.id === c.membreId);
-      const nomM   = membre ? `${membre.nom} ${membre.prenom}` : "Membre inconnu";
-      const color  = membre ? avatarColor(`${membre.nom}${membre.prenom}`) : "#94a3b8";
-      const init   = membre ? initials(membre.nom, membre.prenom) : "?";
-      const periode= c.mois && c.annee ? `${MOIS_FR[(c.mois||1)-1]} ${c.annee}` : "—";
-      const montant= c.montant ? Number(c.montant).toLocaleString("fr-FR") + " FCFA" : "—";
-      const dateP  = c.datePaiement || "—";
-      const ref    = c.reference || "—";
+    tbody.innerHTML = page.map((m,i)=>{
+      const color = ac(`${m.nom||""}${m.prenom||""}`);
+      const init  = ini(m.nom,m.prenom);
+      const r     = getResumeMembre(m.id);
 
-      let badge = "";
-      if      (c.statut === "Payé")     badge = `<span class="badge badge-ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="12" height="12"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>Payé</span>`;
-      else if (c.statut === "En retard") badge = `<span class="badge badge-late"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="12" height="12"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>En retard</span>`;
-      else                               badge = `<span class="badge badge-unpaid"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="12" height="12"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>Non payé</span>`;
+      let badge="";
+      if (r.statutGlobal==="À jour")              badge=`<span class="badge badge-ok">✓ À jour</span>`;
+      else if (r.statutGlobal==="En retard")       badge=`<span class="badge badge-late">⏳ En retard</span>`;
+      else if (r.statutGlobal==="Non payé")        badge=`<span class="badge badge-unpaid">✕ Non payé</span>`;
+      else                                          badge=`<span class="badge badge-active">— Aucune donnée</span>`;
 
-      return `
-        <tr>
-          <td>${num}</td>
-          <td>
-            <div style="display:flex;align-items:center;gap:8px">
-              <div class="member-avatar" style="background:${color}">${init}</div>
-              <div>
-                <div style="font-weight:600">${nomM}</div>
-                <div style="font-size:11px;color:var(--text-muted)">${membre?.fonction||""}</div>
-              </div>
+      const depuisLabel = r.plusAncienneImpayee
+        ? `Depuis ${MOIS_FR[(r.plusAncienneImpayee.mois||1)-1]} ${r.plusAncienneImpayee.annee}`
+        : (r.total>0 ? "Tout est réglé 🎉" : "Pas encore généré");
+
+      return `<tr style="cursor:pointer" onclick="openVueMembre('${m.id}')">
+        <td>${start+i+1}</td>
+        <td>
+          <div style="display:flex;align-items:center;gap:8px">
+            <div class="av" style="background:${color}">${init}</div>
+            <div>
+              <div style="font-weight:600">${m.nom||""} ${m.prenom||""}</div>
+              <div style="font-size:11px;color:var(--text-muted)">${m.fonction||""}</div>
             </div>
-          </td>
-          <td style="font-weight:600;color:var(--accent-blue)">${periode}</td>
-          <td style="font-weight:700;color:var(--text-primary)">${montant}</td>
-          <td style="color:var(--text-secondary)">${dateP}</td>
-          <td>${badge}</td>
-          <td style="font-size:12px;color:var(--text-muted)">${ref}</td>
-          <td>
-            <div class="action-btns">
-              <button class="action-btn view" onclick="openDetail('${c.id}')" title="Voir">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-              </button>
-              <button class="action-btn edit" onclick="openEditModal('${c.id}')" title="Modifier">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-              </button>
-              <button class="action-btn del" onclick="deleteCotisation('${c.id}')" title="Supprimer">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
-              </button>
-            </div>
-          </td>
-        </tr>`;
+          </div>
+        </td>
+        <td style="font-size:12px;color:var(--text-secondary)">${m.dateInscription||"—"}</td>
+        <td style="font-weight:700;text-align:center">${r.total}</td>
+        <td style="font-weight:700;color:#16a34a;text-align:center">${r.payees}</td>
+        <td style="font-weight:700;color:#dc2626;text-align:center">${r.nonPaye+r.retard}</td>
+        <td>
+          ${badge}
+          <div style="font-size:10.5px;color:var(--text-muted);margin-top:3px">${depuisLabel}</div>
+        </td>
+        <td>
+          <div class="action-btns" onclick="event.stopPropagation()">
+            <button class="action-btn view" onclick="openVueMembre('${m.id}')" title="Voir historique complet">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+            <button class="action-btn gen" onclick="genererPourMembre('${m.id}')" title="Générer cotisations manquantes">
+              ⚡
+            </button>
+          </div>
+        </td>
+      </tr>`;
     }).join("");
-
     renderPagination();
   }
 
   // ══════════════════════════════════════
-  // PAGINATION
+  // VUE PAR MEMBRE — Historique complet
   // ══════════════════════════════════════
-  function renderPagination() {
-    const total = filteredCotis.length;
-    const pages = Math.ceil(total / pageSize) || 1;
-    const start = Math.min((currentPage - 1) * pageSize + 1, total);
-    const end   = Math.min(currentPage * pageSize, total);
+  window.openVueMembre = function(membreId) {
+    selectedMembre = membreId;
+    const m = allMembers.find(x=>x.id===membreId);
+    if (!m) return;
 
-    document.getElementById("paginationInfo").textContent =
-      total === 0 ? "Aucun résultat" : `Affichage ${start}–${end} sur ${total} cotisation${total>1?"s":""}`;
+    const cotisM = allCotisations
+      .filter(c=>c.membreId===membreId)
+      .sort((a,b)=> (b.annee*100+b.mois)-(a.annee*100+a.mois));
 
-    const container = document.getElementById("paginationBtns");
-    let btns = `<button class="page-btn" onclick="goPage(${currentPage-1})" ${currentPage===1?"disabled":""}>Précédent</button>`;
-    for (let p = 1; p <= pages; p++) {
-      if (pages > 7 && p > 3 && p < pages-1 && Math.abs(p - currentPage) > 1) {
-        if (p === 4 || p === pages-2) btns += `<button class="page-btn" disabled>…</button>`;
-        continue;
-      }
-      btns += `<button class="page-btn ${p===currentPage?"active":""}" onclick="goPage(${p})">${p}</button>`;
-    }
-    btns += `<button class="page-btn" onclick="goPage(${currentPage+1})" ${currentPage===pages?"disabled":""}>Suivant</button>`;
-    container.innerHTML = btns;
+    // Stats du membre
+    const total   = cotisM.length;
+    const payees  = cotisM.filter(c=>c.statut==="Payé").length;
+    const dues    = cotisM.filter(c=>c.statut!=="Payé").length;
+    const montantPaye = cotisM.filter(c=>c.statut==="Payé")
+                              .reduce((s,c)=>s+(Number(c.montant)||0),0);
+    const montantDu   = cotisM.filter(c=>c.statut!=="Payé")
+                              .reduce((s,c)=>s+(Number(c.montant)||0),0);
+    const taux = total ? Math.round(payees/total*100) : 0;
+
+    // Déterminer statut global
+    let statutGlobal = "À jour";
+    let statutClass  = "badge-ok";
+    if (cotisM.some(c=>c.statut==="Non payé")) { statutGlobal="Non payé"; statutClass="badge-unpaid"; }
+    else if (cotisM.some(c=>c.statut==="En retard")) { statutGlobal="En retard"; statutClass="badge-late"; }
+
+    const color = ac(`${m.nom||""}${m.prenom||""}`);
+    const init  = ini(m.nom,m.prenom);
+
+    document.getElementById("vueMembre").innerHTML = `
+      <!-- EN-TÊTE MEMBRE -->
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:18px;flex-wrap:wrap;gap:12px">
+        <div style="display:flex;align-items:center;gap:14px">
+          <div style="width:52px;height:52px;border-radius:50%;background:${color};display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:800;color:#fff;flex-shrink:0">${init}</div>
+          <div>
+            <div style="font-size:18px;font-weight:800;color:var(--text-primary)">${m.nom||""} ${m.prenom||""}</div>
+            <div style="font-size:12px;color:var(--text-secondary)">${m.fonction||"—"} · Inscrit le ${m.dateInscription||"—"}</div>
+            <span class="badge ${statutClass}" style="margin-top:5px;display:inline-flex">${statutGlobal}</span>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn-secondary" onclick="genererPourMembre('${membreId}')">
+            ⚡ Générer cotisations manquantes
+          </button>
+          <button class="btn-primary" onclick="openAddModalMembre('${membreId}')">
+            + Ajouter cotisation
+          </button>
+          <button class="btn-secondary" onclick="closVueMembre()">← Retour liste</button>
+        </div>
+      </div>
+
+      <!-- STATS MEMBRE -->
+      <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:18px">
+        ${statBox("📋","Total mois",total,"#2563eb","#dbeafe")}
+        ${statBox("✅","Payées",payees,"#16a34a","#dcfce7")}
+        ${statBox("❌","Impayées",dues,"#dc2626","#fee2e2")}
+        ${statBox("💰","Montant payé",montantPaye.toLocaleString("fr-FR")+" F","#7c3aed","#ede9fe")}
+        ${statBox("⚠️","Montant dû",montantDu.toLocaleString("fr-FR")+" F","#d97706","#fef3c7")}
+      </div>
+
+      <!-- BARRE PROGRESSION -->
+      <div style="background:var(--surface);border-radius:12px;padding:14px 18px;margin-bottom:16px;box-shadow:0 1px 3px rgba(0,0,0,0.06)">
+        <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:600;margin-bottom:6px">
+          <span style="color:var(--text-secondary)">Taux de paiement global</span>
+          <span style="color:${taux>=80?"#16a34a":taux>=50?"#d97706":"#dc2626"};font-weight:800">${taux}%</span>
+        </div>
+        <div style="height:8px;background:#e2e8f0;border-radius:99px;overflow:hidden">
+          <div style="height:100%;width:${taux}%;background:${taux>=80?"#16a34a":taux>=50?"#d97706":"#dc2626"};border-radius:99px;transition:width 0.6s ease"></div>
+        </div>
+        <div style="font-size:11px;color:var(--text-muted);margin-top:4px">${payees} mois payé(s) sur ${total} depuis l'inscription</div>
+      </div>
+
+      <!-- TABLEAU HISTORIQUE PAR ANNÉE -->
+      ${renderHistoriqueParAnnee(cotisM, membreId)}
+    `;
+
+    document.getElementById("sectionListe").style.display   = "none";
+    document.getElementById("sectionMembre").style.display  = "block";
+  };
+
+  function statBox(icon, label, val, color, bg) {
+    return `<div style="background:${bg};border-radius:10px;padding:12px 14px;border-left:3px solid ${color}">
+      <div style="font-size:11px;color:${color};font-weight:700;text-transform:uppercase;letter-spacing:0.4px;margin-bottom:4px">${icon} ${label}</div>
+      <div style="font-size:18px;font-weight:800;color:var(--text-primary)">${val}</div>
+    </div>`;
   }
 
-  window.goPage = p => {
-    const pages = Math.ceil(filteredCotis.length / pageSize) || 1;
-    if (p < 1 || p > pages) return;
-    currentPage = p; renderTable();
+  function renderHistoriqueParAnnee(cotisations, membreId) {
+    if (!cotisations.length) return `<div style="text-align:center;padding:30px;color:var(--text-muted)">Aucune cotisation — clique sur "Générer cotisations manquantes"</div>`;
+
+    // Grouper par année
+    const parAnnee = {};
+    cotisations.forEach(c => {
+      if (!parAnnee[c.annee]) parAnnee[c.annee]=[];
+      parAnnee[c.annee].push(c);
+    });
+
+    return Object.keys(parAnnee).sort((a,b)=>b-a).map(annee => {
+      const cotisAnnee = parAnnee[annee].sort((a,b)=>b.mois-a.mois);
+      const payeesA    = cotisAnnee.filter(c=>c.statut==="Payé").length;
+      const totalA     = cotisAnnee.length;
+      const montantA   = cotisAnnee.filter(c=>c.statut==="Payé").reduce((s,c)=>s+(Number(c.montant)||0),0);
+      const tauxA      = totalA?Math.round(payeesA/totalA*100):0;
+
+      const rows = cotisAnnee.map(c=>{
+        let badge="";
+        if(c.statut==="Payé")           badge=`<span class="badge badge-ok" style="font-size:10.5px">✓ Payé</span>`;
+        else if(c.statut==="En retard") badge=`<span class="badge badge-late" style="font-size:10.5px">⏳ En retard</span>`;
+        else                             badge=`<span class="badge badge-unpaid" style="font-size:10.5px">✕ Non payé</span>`;
+
+        const canPay = c.statut!=="Payé";
+
+        return `<tr>
+          <td style="font-weight:600">${MOIS_FR[(c.mois||1)-1]}</td>
+          <td style="font-weight:700">${c.montant?Number(c.montant).toLocaleString("fr-FR")+" FCFA":"—"}</td>
+          <td>${c.datePaiement||"—"}</td>
+          <td>${c.reference||"—"}</td>
+          <td>${badge}</td>
+          <td>
+            <div class="action-btns">
+              ${canPay?`<button class="btn-pay" onclick="marquerPayé('${c.id}','${c.membreId}')">✓ Marquer payé</button>`:`<span style="font-size:11px;color:#16a34a;font-weight:600">✓ Réglé</span>`}
+              <button class="action-btn edit" onclick="openEditModal('${c.id}')" title="Modifier">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+              </button>
+              <button class="action-btn del" onclick="deleteCotis('${c.id}')" title="Supprimer">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+              </button>
+            </div>
+          </td>
+        </tr>`;
+      }).join("");
+
+      return `
+        <div style="background:var(--surface);border-radius:12px;box-shadow:0 1px 3px rgba(0,0,0,0.06);overflow:hidden;margin-bottom:14px">
+          <div style="padding:12px 18px;background:#f8fafc;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+            <div style="display:flex;align-items:center;gap:12px">
+              <span style="font-size:15px;font-weight:800;color:var(--text-primary)">📅 ${annee}</span>
+              <span style="font-size:12px;color:var(--text-secondary)">${payeesA}/${totalA} mois payés</span>
+              <span style="font-size:12px;font-weight:700;color:${tauxA>=80?"#16a34a":tauxA>=50?"#d97706":"#dc2626"}">${tauxA}%</span>
+            </div>
+            <div style="font-size:12px;font-weight:700;color:#7c3aed">${montantA.toLocaleString("fr-FR")} FCFA collectés</div>
+          </div>
+          <table style="width:100%;border-collapse:collapse">
+            <thead><tr>
+              <th style="padding:8px 14px;text-align:left;font-size:11px;font-weight:600;color:var(--text-secondary);background:#f8fafc;border-bottom:1px solid var(--border);text-transform:uppercase">Mois</th>
+              <th style="padding:8px 14px;text-align:left;font-size:11px;font-weight:600;color:var(--text-secondary);background:#f8fafc;border-bottom:1px solid var(--border);text-transform:uppercase">Montant</th>
+              <th style="padding:8px 14px;text-align:left;font-size:11px;font-weight:600;color:var(--text-secondary);background:#f8fafc;border-bottom:1px solid var(--border);text-transform:uppercase">Date paiement</th>
+              <th style="padding:8px 14px;text-align:left;font-size:11px;font-weight:600;color:var(--text-secondary);background:#f8fafc;border-bottom:1px solid var(--border);text-transform:uppercase">Référence</th>
+              <th style="padding:8px 14px;text-align:left;font-size:11px;font-weight:600;color:var(--text-secondary);background:#f8fafc;border-bottom:1px solid var(--border);text-transform:uppercase">Statut</th>
+              <th style="padding:8px 14px;text-align:left;font-size:11px;font-weight:600;color:var(--text-secondary);background:#f8fafc;border-bottom:1px solid var(--border);text-transform:uppercase">Actions</th>
+            </tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>`;
+    }).join("");
+  }
+
+  window.closVueMembre = function() {
+    selectedMembre = null;
+    document.getElementById("sectionListe").style.display   = "block";
+    document.getElementById("sectionMembre").style.display  = "none";
+    applyFilters();
+  };
+
+  // ══════════════════════════════════════
+  // ★ MARQUER COMME PAYÉ (action rapide)
+  // ══════════════════════════════════════
+  window.marquerPayé = function(cotisId, membreId) {
+    document.getElementById("payId").value       = cotisId;
+    document.getElementById("payMembreId").value = membreId;
+    // Pré-remplir date d'aujourd'hui
+    document.getElementById("payDate").value = new Date().toISOString().split("T")[0];
+    document.getElementById("payRef").value  = "";
+    openModal("payModal");
+  };
+
+  window.confirmerPaiement = async function() {
+    const cotisId  = document.getElementById("payId").value;
+    const membreId = document.getElementById("payMembreId").value;
+    const date     = document.getElementById("payDate").value;
+    const ref      = document.getElementById("payRef").value.trim();
+    const btn      = document.getElementById("payBtn");
+
+    btn.disabled=true; btn.textContent="Enregistrement…";
+
+    try {
+      // Mettre à jour la cotisation
+      await updateDoc(doc(db,"cotisations",cotisId), {
+        statut:       "Payé",
+        datePaiement: date,
+        reference:    ref,
+        updatedAt:    serverTimestamp()
+      });
+
+      // Mettre à jour le statut cotisation du membre
+      // Vérifier si toutes les cotisations du mois courant sont payées
+      const now    = new Date();
+      const moisC  = now.getMonth()+1;
+      const anneeC = now.getFullYear();
+      const cotisM = allCotisations.filter(c=>c.membreId===membreId);
+      const cotisMois = cotisM.filter(c=>c.mois===moisC&&c.annee===anneeC&&c.id!==cotisId);
+      const toutPayé  = cotisMois.every(c=>c.statut==="Payé");
+
+      let nouveauStatut = "À jour";
+      // Vérifier s'il reste des impayés sur d'autres mois
+      const autresImpayés = cotisM.filter(c=>c.id!==cotisId&&c.statut!=="Payé"&&!(c.mois===moisC&&c.annee===anneeC));
+      if (autresImpayés.some(c=>c.statut==="Non payé")) nouveauStatut = "Non payé";
+      else if (autresImpayés.some(c=>c.statut==="En retard")) nouveauStatut = "En retard";
+
+      await updateDoc(doc(db,"membres",membreId), { statutCotisation: nouveauStatut });
+
+      showToast("✅ Paiement enregistré !");
+      closeModal("payModal");
+      await loadAll();
+
+      // Rafraîchir la vue membre si ouverte
+      if (selectedMembre===membreId) openVueMembre(membreId);
+
+    } catch(e) { showToast("Erreur : "+e.message,"error"); }
+    btn.disabled=false; btn.textContent="Confirmer le paiement";
   };
 
   // ══════════════════════════════════════
   // MODAL AJOUT / MODIFICATION
   // ══════════════════════════════════════
-  window.openAddModal = function() {
-    editingId = null;
-    document.getElementById("modalTitle").textContent = "Enregistrer une cotisation";
+  window.openAddModalMembre = function(membreId="") {
+    editingId=null;
+    document.getElementById("modalTitle").textContent="Nouvelle cotisation";
     document.getElementById("cotisForm").reset();
-    // Pré-remplir mois/année courant
     const now = new Date();
-    document.getElementById("fieldMois").value  = now.getMonth() + 1;
-    document.getElementById("fieldAnnee").value = now.getFullYear();
-    document.getElementById("fieldMontant").value = "5000";
-    document.getElementById("fieldStatut").value  = "Non payé";
-    populateMembresSelect();
+    document.getElementById("fMois").value   = now.getMonth()+1;
+    document.getElementById("fAnnee").value  = now.getFullYear();
+    document.getElementById("fMontant").value= "5000";
+    document.getElementById("fStatut").value = "Non payé";
+    populateMembresSelect(membreId);
     openModal("cotisModal");
   };
 
   window.openEditModal = function(id) {
-    const c = allCotisations.find(x => x.id === id);
-    if (!c) return;
-    editingId = id;
-    document.getElementById("modalTitle").textContent = "Modifier la cotisation";
+    const c=allCotisations.find(x=>x.id===id);
+    if(!c) return;
+    editingId=id;
+    document.getElementById("modalTitle").textContent="Modifier la cotisation";
     populateMembresSelect(c.membreId);
-    document.getElementById("fieldMois").value         = c.mois || "";
-    document.getElementById("fieldAnnee").value        = c.annee || "";
-    document.getElementById("fieldMontant").value      = c.montant || "";
-    document.getElementById("fieldStatut").value       = c.statut || "Non payé";
-    document.getElementById("fieldDatePaiement").value = c.datePaiement || "";
-    document.getElementById("fieldReference").value    = c.reference || "";
-    document.getElementById("fieldNotes").value        = c.notes || "";
+    document.getElementById("fMois").value        = c.mois||"";
+    document.getElementById("fAnnee").value       = c.annee||"";
+    document.getElementById("fMontant").value     = c.montant||"";
+    document.getElementById("fStatut").value      = c.statut||"Non payé";
+    document.getElementById("fDatePaiement").value= c.datePaiement||"";
+    document.getElementById("fReference").value   = c.reference||"";
+    document.getElementById("fNotes").value       = c.notes||"";
     openModal("cotisModal");
   };
 
-  function populateMembresSelect(selectedId = "") {
-    const sel = document.getElementById("fieldMembre");
-    sel.innerHTML = `<option value="">— Choisir un membre —</option>` +
-      allMembers
-        .sort((a,b)=>`${a.nom}${a.prenom}`.localeCompare(`${b.nom}${b.prenom}`))
-        .map(m => `<option value="${m.id}" ${m.id===selectedId?"selected":""}>${m.nom} ${m.prenom} — ${m.fonction||"Membre"}</option>`)
-        .join("");
+  function populateMembresSelect(sel="") {
+    document.getElementById("fMembre").innerHTML =
+      `<option value="">— Choisir un membre —</option>`+
+      allMembers.sort((a,b)=>`${a.nom}${a.prenom}`.localeCompare(`${b.nom}${b.prenom}`))
+        .map(m=>`<option value="${m.id}" ${m.id===sel?"selected":""}>${m.nom||""} ${m.prenom||""}</option>`).join("");
   }
 
   window.saveCotisation = async function() {
-    const btn = document.getElementById("saveCotisBtn");
-    btn.disabled = true; btn.textContent = "Enregistrement…";
+    const btn=document.getElementById("saveCotisBtn");
+    btn.disabled=true; btn.textContent="Enregistrement…";
 
     const data = {
-      membreId:     document.getElementById("fieldMembre").value,
-      mois:         Number(document.getElementById("fieldMois").value),
-      annee:        Number(document.getElementById("fieldAnnee").value),
-      montant:      Number(document.getElementById("fieldMontant").value),
-      statut:       document.getElementById("fieldStatut").value,
-      datePaiement: document.getElementById("fieldDatePaiement").value,
-      reference:    document.getElementById("fieldReference").value.trim(),
-      notes:        document.getElementById("fieldNotes").value.trim(),
+      membreId:     document.getElementById("fMembre").value,
+      mois:         Number(document.getElementById("fMois").value),
+      annee:        Number(document.getElementById("fAnnee").value),
+      montant:      Number(document.getElementById("fMontant").value),
+      statut:       document.getElementById("fStatut").value,
+      datePaiement: document.getElementById("fDatePaiement").value,
+      reference:    document.getElementById("fReference").value.trim(),
+      notes:        document.getElementById("fNotes").value.trim(),
     };
 
-    if (!data.membreId) {
-      showToast("Veuillez sélectionner un membre.", "error");
-      btn.disabled = false; btn.textContent = "Enregistrer"; return;
-    }
-    if (!data.mois || !data.annee || !data.montant) {
-      showToast("Mois, année et montant sont obligatoires.", "error");
-      btn.disabled = false; btn.textContent = "Enregistrer"; return;
+    if (!data.membreId||!data.mois||!data.annee||!data.montant) {
+      showToast("Tous les champs obligatoires doivent être remplis.","error");
+      btn.disabled=false; btn.textContent="Enregistrer"; return;
     }
 
     try {
       if (editingId) {
-        await updateDoc(doc(db, "cotisations", editingId), { ...data, updatedAt: serverTimestamp() });
-        // Mettre à jour le statut cotisation du membre
-        await updateDoc(doc(db, "membres", data.membreId), { statutCotisation: data.statut });
+        await updateDoc(doc(db,"cotisations",editingId),{...data,updatedAt:serverTimestamp()});
         showToast("Cotisation mise à jour !");
       } else {
-        await addDoc(collection(db, "cotisations"), { ...data, createdAt: serverTimestamp() });
-        await updateDoc(doc(db, "membres", data.membreId), { statutCotisation: data.statut });
-        showToast("Cotisation enregistrée !");
+        await addDoc(collection(db,"cotisations"),{...data,createdAt:serverTimestamp()});
+        showToast("Cotisation ajoutée !");
+      }
+      // Mettre à jour le statut du membre
+      if (data.statut==="Payé") {
+        await updateDoc(doc(db,"membres",data.membreId),{statutCotisation:"À jour"});
       }
       closeModal("cotisModal");
       await loadAll();
-    } catch(e) {
-      showToast("Erreur : " + e.message, "error");
-    }
-    btn.disabled = false; btn.textContent = "Enregistrer";
+      if (selectedMembre===data.membreId) openVueMembre(data.membreId);
+    } catch(e) { showToast("Erreur : "+e.message,"error"); }
+    btn.disabled=false; btn.textContent="Enregistrer";
   };
-
-  // ══════════════════════════════════════
-  // GÉNÉRATION EN MASSE (tous les membres)
-  // ══════════════════════════════════════
-  window.openBulkModal = function() {
-    const now = new Date();
-    document.getElementById("bulkMois").value    = now.getMonth() + 1;
-    document.getElementById("bulkAnnee").value   = now.getFullYear();
-    document.getElementById("bulkMontant").value = "5000";
-    openModal("bulkModal");
-  };
-
-  window.generateBulk = async function() {
-    const btn = document.getElementById("bulkBtn");
-    btn.disabled = true; btn.textContent = "Génération…";
-
-    const mois    = Number(document.getElementById("bulkMois").value);
-    const annee   = Number(document.getElementById("bulkAnnee").value);
-    const montant = Number(document.getElementById("bulkMontant").value);
-
-    if (!mois || !annee || !montant) {
-      showToast("Tous les champs sont requis.", "error");
-      btn.disabled = false; btn.textContent = "Générer"; return;
-    }
-
-    // Vérifier les doublons
-    const existing = allCotisations.filter(c => c.mois===mois && c.annee===annee).map(c=>c.membreId);
-    const toCreate = allMembers.filter(m => m.statut === "Actif" && !existing.includes(m.id));
-
-    if (toCreate.length === 0) {
-      showToast("Les cotisations de cette période existent déjà.", "error");
-      btn.disabled = false; btn.textContent = "Générer"; return;
-    }
-
-    try {
-      for (const m of toCreate) {
-        await addDoc(collection(db, "cotisations"), {
-          membreId: m.id, mois, annee, montant,
-          statut: "Non payé", datePaiement: "", reference: "", notes: "",
-          createdAt: serverTimestamp()
-        });
-      }
-      showToast(`${toCreate.length} cotisation(s) générée(s) pour ${MOIS_FR[mois-1]} ${annee} !`);
-      closeModal("bulkModal");
-      await loadAll();
-    } catch(e) {
-      showToast("Erreur : " + e.message, "error");
-    }
-    btn.disabled = false; btn.textContent = "Générer";
-  };
-
-  // ══════════════════════════════════════
-  // DÉTAIL
-  // ══════════════════════════════════════
-  window.openDetail = function(id) {
-    const c = allCotisations.find(x => x.id === id);
-    if (!c) return;
-    const membre = allMembers.find(m => m.id === c.membreId);
-    const nomM   = membre ? `${membre.nom} ${membre.prenom}` : "Membre inconnu";
-    const color  = membre ? avatarColor(`${membre.nom}${membre.prenom}`) : "#94a3b8";
-    const init   = membre ? initials(membre.nom, membre.prenom) : "?";
-    const periode = c.mois && c.annee ? `${MOIS_FR[(c.mois||1)-1]} ${c.annee}` : "—";
-    const montant = c.montant ? Number(c.montant).toLocaleString("fr-FR") + " FCFA" : "—";
-
-    let statusClass = "badge-unpaid", statusLabel = "Non payé";
-    if      (c.statut==="Payé")     { statusClass="badge-ok";   statusLabel="Payé"; }
-    else if (c.statut==="En retard") { statusClass="badge-late"; statusLabel="En retard"; }
-
-    document.getElementById("detailContent").innerHTML = `
-      <div style="display:flex;align-items:center;gap:14px;margin-bottom:20px;padding-bottom:16px;border-bottom:1px solid var(--border)">
-        <div style="width:52px;height:52px;border-radius:50%;background:${color};display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:700;color:#fff;flex-shrink:0">${init}</div>
-        <div>
-          <div style="font-size:17px;font-weight:700">${nomM}</div>
-          <div style="font-size:12px;color:var(--text-secondary)">${membre?.fonction||"—"}</div>
-          <span class="badge ${statusClass}" style="margin-top:6px;display:inline-flex">${statusLabel}</span>
-        </div>
-      </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
-        ${detailRow("📅","Période",periode)}
-        ${detailRow("💰","Montant",montant)}
-        ${detailRow("📆","Date de paiement",c.datePaiement||"—")}
-        ${detailRow("🔖","Référence",c.reference||"—")}
-      </div>
-      ${c.notes?`<div style="margin-top:14px;padding:12px;background:#f8fafc;border-radius:8px;border-left:3px solid var(--accent-blue)"><div style="font-size:11px;color:var(--text-muted);font-weight:600;margin-bottom:4px">NOTES</div><div style="font-size:13px">${c.notes}</div></div>`:""}
-      <div style="display:flex;gap:10px;margin-top:18px">
-        <button class="btn-primary" style="flex:1" onclick="closeModal('detailModal');openEditModal('${c.id}')">✏️ Modifier</button>
-        <button class="btn-outline-red" onclick="closeModal('detailModal');deleteCotisation('${c.id}')">🗑️ Supprimer</button>
-      </div>`;
-    openModal("detailModal");
-  };
-
-  function detailRow(icon, label, val) {
-    return `<div style="background:#f8fafc;border-radius:8px;padding:10px 12px">
-      <div style="font-size:10.5px;color:var(--text-muted);font-weight:600;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:3px">${icon} ${label}</div>
-      <div style="font-size:13px;font-weight:600;color:var(--text-primary)">${val}</div>
-    </div>`;
-  }
 
   // ══════════════════════════════════════
   // SUPPRESSION
   // ══════════════════════════════════════
-  window.deleteCotisation = function(id) {
+  window.deleteCotis = function(id) {
     document.getElementById("confirmDeleteBtn").onclick = async () => {
       try {
-        await deleteDoc(doc(db, "cotisations", id));
+        await deleteDoc(doc(db,"cotisations",id));
         showToast("Cotisation supprimée.");
         closeModal("deleteModal");
         await loadAll();
-      } catch(e) { showToast("Erreur : " + e.message, "error"); }
+        if (selectedMembre) openVueMembre(selectedMembre);
+      } catch(e) { showToast("Erreur : "+e.message,"error"); }
     };
     openModal("deleteModal");
   };
 
   // ══════════════════════════════════════
-  // EXPORT CSV
+  // PAGINATION
+  // ══════════════════════════════════════
+  function renderPagination() {
+    const total=filteredMembers.length;
+    const pages=Math.ceil(total/pageSize)||1;
+    const start=Math.min((currentPage-1)*pageSize+1,total);
+    const end  =Math.min(currentPage*pageSize,total);
+    set("paginationInfo", total===0?"Aucun résultat":`Affichage ${start}–${end} sur ${total} membre${total>1?"s":""}`);
+    let btns=`<button class="page-btn" onclick="goPage(${currentPage-1})" ${currentPage===1?"disabled":""}>Précédent</button>`;
+    for(let p=1;p<=pages;p++){
+      if(pages>7&&p>3&&p<pages-1&&Math.abs(p-currentPage)>1){if(p===4||p===pages-2)btns+=`<button class="page-btn" disabled>…</button>`;continue;}
+      btns+=`<button class="page-btn ${p===currentPage?"active":""}" onclick="goPage(${p})">${p}</button>`;
+    }
+    btns+=`<button class="page-btn" onclick="goPage(${currentPage+1})" ${currentPage===pages?"disabled":""}>Suivant</button>`;
+    document.getElementById("paginationBtns").innerHTML=btns;
+  }
+  window.goPage=p=>{const pages=Math.ceil(filteredMembers.length/pageSize)||1;if(p<1||p>pages)return;currentPage=p;renderTable();};
+
+  // ══════════════════════════════════════
+  // EXPORT CSV — résumé par membre
   // ══════════════════════════════════════
   window.exportCSV = function() {
-    const headers = ["Membre","Période","Montant","Date paiement","Statut","Référence"];
-    const rows = filteredCotis.map(c => {
-      const m = allMembers.find(x => x.id === c.membreId);
-      return [
-        m ? `${m.nom} ${m.prenom}` : "—",
-        c.mois && c.annee ? `${MOIS_FR[c.mois-1]} ${c.annee}` : "—",
-        c.montant || "0",
-        c.datePaiement || "—",
-        c.statut || "—",
-        c.reference || "—"
-      ].map(v => `"${String(v).replace(/"/g,'""')}"`).join(",");
+    const headers=["Membre","Téléphone","Date inscription","Total mois","Payés","Impayés","Montant dû","Montant payé","Statut"];
+    const rows=filteredMembers.map(m=>{
+      const r=getResumeMembre(m.id);
+      return [`${m.nom||""} ${m.prenom||""}`, m.telephone||"—", m.dateInscription||"—",
+        r.total, r.payees, r.nonPaye+r.retard,
+        r.montantDu, r.montantPaye, r.statutGlobal
+      ].map(v=>`"${String(v).replace(/"/g,'""')}"`).join(",");
     });
-    const csv  = [headers.join(","), ...rows].join("\n");
-    const blob = new Blob(["\uFEFF"+csv], { type:"text/csv;charset=utf-8;" });
-    const url  = URL.createObjectURL(blob);
-    const a    = document.createElement("a");
-    a.href = url; a.download = "cotisations_apcf.csv"; a.click();
+    const csv=[ headers.join(","),...rows].join("\n");
+    const blob=new Blob(["\uFEFF"+csv],{type:"text/csv;charset=utf-8;"});
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement("a"); a.href=url; a.download="cotisations_resume_apcf.csv"; a.click();
     URL.revokeObjectURL(url);
     showToast("Export CSV téléchargé !");
   };
 
-  // ══════════════════════════════════════
-  // UTILITAIRES
-  // ══════════════════════════════════════
-  const AV_COLORS = ["#3b82f6","#22c55e","#f97316","#a855f7","#ec4899","#14b8a6","#eab308","#ef4444"];
-  function avatarColor(name) {
-    let h = 0; for (let c of name) h = (h*31+c.charCodeAt(0))&0xffffffff;
-    return AV_COLORS[Math.abs(h)%AV_COLORS.length];
-  }
-  function initials(nom, prenom) { return ((nom?.[0]||"")+(prenom?.[0]||"")).toUpperCase(); }
-
-  function openModal(id)  { document.getElementById(id).classList.add("open"); }
-  window.closeModal = id  => document.getElementById(id).classList.remove("open");
-  function showLoader(v)  { document.getElementById("tableLoader").style.display = v?"flex":"none"; }
-
-  function showToast(msg, type="success") {
-    const t = document.getElementById("toast");
-    t.textContent = msg; t.className = "toast show " + type;
-    setTimeout(() => t.classList.remove("show"), 3500);
+  // ── Utilitaires ──
+  const AV_COLORS=["#3b82f6","#22c55e","#f97316","#a855f7","#ec4899","#14b8a6","#eab308","#ef4444"];
+  function ac(n){let h=0;for(let c of(n||"x"))h=(h*31+c.charCodeAt(0))&0xffffffff;return AV_COLORS[Math.abs(h)%AV_COLORS.length];}
+  function ini(n,p){return((n?.[0]||"")+(p?.[0]||"")).toUpperCase()||"?";}
+  function set(id,val){const el=document.getElementById(id);if(el)el.textContent=val;}
+  function openModal(id){document.getElementById(id).classList.add("open");}
+  window.closeModal=id=>document.getElementById(id).classList.remove("open");
+  function showLoader(v){document.getElementById("tableLoader").style.display=v?"flex":"none";}
+  function showToast(msg,type="success"){
+    const t=document.getElementById("toast");
+    t.textContent=msg; t.className="toast show "+type;
+    setTimeout(()=>t.classList.remove("show"),3500);
   }
 
-  // ══════════════════════════════════════
-  // INIT
-  // ══════════════════════════════════════
-  window.addEventListener("DOMContentLoaded", () => {
-    loadAll();
-    document.getElementById("searchInput").addEventListener("input", applyFilters);
-    document.getElementById("filterStatut").addEventListener("change", applyFilters);
-    document.getElementById("filterMois").addEventListener("change", applyFilters);
-    document.getElementById("filterAnnee").addEventListener("change", applyFilters);
-    document.getElementById("pageSizeSelect").addEventListener("change", e => {
-      pageSize = +e.target.value; currentPage = 1; renderTable();
-    });
-    document.querySelectorAll(".modal-overlay").forEach(el => {
-      el.addEventListener("click", e => { if (e.target===el) el.classList.remove("open"); });
-    });
+  window.addEventListener("DOMContentLoaded",()=>{
+    document.getElementById("searchInput").addEventListener("input",applyFilters);
+    document.getElementById("filterStatut").addEventListener("change",applyFilters);
+    document.getElementById("pageSizeSelect").addEventListener("change",e=>{pageSize=+e.target.value;currentPage=1;renderTable();});
+    document.querySelectorAll(".modal-overlay").forEach(el=>el.addEventListener("click",e=>{if(e.target===el)el.classList.remove("open");}));
   });
 </script>
 
 <style>
-*, *::before, *::after { box-sizing:border-box; margin:0; padding:0; }
-:root {
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}
+:root{
   --sidebar-bg:#0f1b2d; --sidebar-hover:#1a2d47;
   --accent-blue:#2563eb; --accent-green:#16a34a; --accent-orange:#ea580c; --accent-red:#dc2626;
-  --bg:#f1f5f9; --surface:#ffffff; --border:#e2e8f0;
+  --bg:#f1f5f9; --surface:#fff; --border:#e2e8f0;
   --text-primary:#0f172a; --text-secondary:#64748b; --text-muted:#94a3b8;
-  --status-ok:#16a34a;     --status-ok-bg:#dcfce7;
-  --status-late:#d97706;   --status-late-bg:#fef3c7;
+  --status-ok:#16a34a; --status-ok-bg:#dcfce7;
+  --status-late:#d97706; --status-late-bg:#fef3c7;
   --status-unpaid:#dc2626; --status-unpaid-bg:#fee2e2;
   --status-active:#2563eb; --status-active-bg:#dbeafe;
 }
-body { font-family:'Inter',sans-serif; background:var(--bg); color:var(--text-primary); display:flex; min-height:100vh; font-size:14px; }
-
-/* SIDEBAR */
-.sidebar { width:220px; min-width:220px; background:var(--sidebar-bg); display:flex; flex-direction:column; position:fixed; top:0; left:0; height:100vh; z-index:100; overflow-y:auto; }
-.sidebar-logo { padding:20px 18px 16px; display:flex; align-items:center; gap:10px; border-bottom:1px solid rgba(255,255,255,0.07); }
-.logo-icon { width:42px; height:42px; background:linear-gradient(135deg,#f59e0b,#ea580c); border-radius:10px; display:flex; align-items:center; justify-content:center; font-size:20px; flex-shrink:0; }
-.logo-text { color:#fff; }
-.logo-text strong { display:block; font-size:15px; font-weight:700; }
-.logo-text span { font-size:10px; color:#22c55e; font-weight:600; text-transform:uppercase; letter-spacing:1px; }
-.sidebar-subtitle { padding:10px 18px 14px; font-size:10px; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.8px; }
-.nav-item { display:flex; align-items:center; gap:10px; padding:10px 18px; color:#94a3b8; text-decoration:none; font-size:13.5px; font-weight:500; cursor:pointer; transition:background 0.15s,color 0.15s; }
-.nav-item:hover { background:var(--sidebar-hover); color:#e2e8f0; }
-.nav-item.active { background:var(--accent-blue); color:#fff; }
-.nav-item svg { width:17px; height:17px; flex-shrink:0; }
-.sidebar-footer { margin-top:auto; border-top:1px solid rgba(255,255,255,0.07); }
-.year-selector { margin:12px 14px; background:rgba(255,255,255,0.07); border-radius:8px; padding:10px 12px; display:flex; align-items:center; justify-content:space-between; cursor:pointer; }
-.year-selector .label { font-size:10px; color:#64748b; text-transform:uppercase; letter-spacing:0.6px; }
-.year-selector .year  { font-size:16px; font-weight:700; color:#fff; }
-.logout-btn { display:flex; align-items:center; gap:10px; padding:12px 18px 16px; color:#ef4444; font-size:13px; font-weight:500; cursor:pointer; }
-.logout-btn svg { width:16px; height:16px; }
-
-/* MAIN */
-.main { margin-left:220px; flex:1; display:flex; flex-direction:column; min-height:100vh; }
-
-/* TOPBAR */
-.topbar { background:var(--surface); border-bottom:1px solid var(--border); padding:0 28px; height:58px; display:flex; align-items:center; justify-content:space-between; position:sticky; top:0; z-index:50; }
-.topbar-left { display:flex; align-items:center; gap:12px; }
-.topbar-left button { background:none; border:none; cursor:pointer; color:var(--text-secondary); padding:4px; }
-.topbar-title { font-size:18px; font-weight:700; }
-.topbar-right { display:flex; align-items:center; gap:14px; }
-.notif-btn { position:relative; background:none; border:none; cursor:pointer; color:var(--text-secondary); padding:6px; }
-.notif-btn svg { width:22px; height:22px; }
-.notif-badge { position:absolute; top:2px; right:2px; background:#ef4444; color:#fff; font-size:9px; font-weight:700; width:16px; height:16px; border-radius:50%; display:flex; align-items:center; justify-content:center; }
-.user-chip { display:flex; align-items:center; gap:8px; cursor:pointer; padding:4px 10px 4px 4px; border-radius:24px; border:1px solid var(--border); background:#f8fafc; }
-.user-avatar-top { width:32px; height:32px; background:var(--accent-blue); border-radius:50%; display:flex; align-items:center; justify-content:center; color:#fff; font-size:11px; font-weight:700; }
-.user-name { font-size:12px; font-weight:600; }
-.user-role { font-size:10px; color:var(--text-muted); }
-
-/* CONTENT */
-.content { padding:24px 28px; flex:1; display:flex; flex-direction:column; gap:20px; }
-
+body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text-primary);display:flex;min-height:100vh;font-size:14px;}
+.sidebar{width:220px;min-width:220px;background:var(--sidebar-bg);display:flex;flex-direction:column;position:fixed;top:0;left:0;height:100vh;z-index:100;overflow-y:auto;}
+.sidebar-logo{padding:20px 18px 16px;display:flex;align-items:center;gap:10px;border-bottom:1px solid rgba(255,255,255,0.07);}
+.logo-icon{width:42px;height:42px;background:linear-gradient(135deg,#f59e0b,#ea580c);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;}
+.logo-text{color:#fff;}.logo-text strong{display:block;font-size:15px;font-weight:700;}.logo-text span{font-size:10px;color:#22c55e;font-weight:600;text-transform:uppercase;letter-spacing:1px;}
+.sidebar-subtitle{padding:10px 18px 14px;font-size:10px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.8px;}
+.nav-item{display:flex;align-items:center;gap:10px;padding:10px 18px;color:#94a3b8;text-decoration:none;font-size:13.5px;font-weight:500;cursor:pointer;transition:background 0.15s,color 0.15s;}
+.nav-item:hover{background:var(--sidebar-hover);color:#e2e8f0;}.nav-item.active{background:var(--accent-blue);color:#fff;}
+.nav-item svg{width:17px;height:17px;flex-shrink:0;}
+.sidebar-footer{margin-top:auto;border-top:1px solid rgba(255,255,255,0.07);}
+.year-selector{margin:12px 14px;background:rgba(255,255,255,0.07);border-radius:8px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;}
+.year-selector .label{font-size:10px;color:#64748b;text-transform:uppercase;}.year-selector .year{font-size:16px;font-weight:700;color:#fff;}
+.logout-btn{display:flex;align-items:center;gap:10px;padding:12px 18px 16px;color:#ef4444;font-size:13px;font-weight:500;cursor:pointer;background:none;border:none;font-family:inherit;width:100%;}
+.main{margin-left:220px;flex:1;display:flex;flex-direction:column;min-height:100vh;}
+.topbar{background:var(--surface);border-bottom:1px solid var(--border);padding:0 28px;height:58px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:50;}
+.topbar-left{display:flex;align-items:center;gap:12px;}.topbar-left button{background:none;border:none;cursor:pointer;color:var(--text-secondary);padding:4px;}
+.topbar-title{font-size:18px;font-weight:700;}.topbar-right{display:flex;align-items:center;gap:14px;}
+.notif-btn{position:relative;background:none;border:none;cursor:pointer;color:var(--text-secondary);padding:6px;}.notif-btn svg{width:22px;height:22px;}
+.notif-badge{position:absolute;top:2px;right:2px;background:#ef4444;color:#fff;font-size:9px;font-weight:700;width:16px;height:16px;border-radius:50%;display:flex;align-items:center;justify-content:center;}
+.user-chip{display:flex;align-items:center;gap:8px;cursor:pointer;padding:4px 10px 4px 4px;border-radius:24px;border:1px solid var(--border);background:#f8fafc;}
+.user-avatar-top{width:32px;height:32px;background:var(--accent-blue);border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:700;}
+.user-name{font-size:12px;font-weight:600;}.user-role{font-size:10px;color:var(--text-muted);}
+.content{padding:24px 28px;flex:1;display:flex;flex-direction:column;gap:20px;}
 /* STATS */
-.stat-strip { display:grid; grid-template-columns:repeat(5,1fr); gap:14px; }
-.stat-card { background:var(--surface); border-radius:12px; padding:14px 16px; display:flex; align-items:center; gap:12px; box-shadow:0 1px 3px rgba(0,0,0,0.06); }
-.stat-icon { width:42px; height:42px; border-radius:10px; display:flex; align-items:center; justify-content:center; flex-shrink:0; }
-.stat-icon svg { width:20px; height:20px; }
-.stat-icon.blue   { background:#dbeafe; color:#2563eb; }
-.stat-icon.green  { background:#dcfce7; color:#16a34a; }
-.stat-icon.orange { background:#ffedd5; color:#ea580c; }
-.stat-icon.red    { background:#fee2e2; color:#dc2626; }
-.stat-icon.purple { background:#ede9fe; color:#7c3aed; }
-.stat-label { font-size:11px; color:var(--text-secondary); font-weight:500; }
-.stat-value { font-size:20px; font-weight:700; }
-.stat-value.sm { font-size:14px; }
-
+.stat-strip{display:grid;grid-template-columns:repeat(4,1fr) 1fr 1fr;gap:12px;}
+.stat-card{background:var(--surface);border-radius:12px;padding:14px 16px;display:flex;align-items:center;gap:10px;box-shadow:0 1px 3px rgba(0,0,0,0.06);}
+.stat-icon{width:40px;height:40px;border-radius:9px;display:flex;align-items:center;justify-content:center;flex-shrink:0;font-size:18px;}
+.stat-label{font-size:10.5px;color:var(--text-secondary);font-weight:500;}.stat-value{font-size:18px;font-weight:800;}
 /* TOOLBAR */
-.toolbar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
-.search-box { display:flex; align-items:center; gap:8px; background:#f8fafc; border:1px solid var(--border); border-radius:8px; padding:8px 12px; flex:1; min-width:180px; max-width:280px; }
-.search-box svg { color:var(--text-muted); width:15px; height:15px; flex-shrink:0; }
-.search-box input { border:none; background:none; outline:none; font-size:13px; color:var(--text-primary); width:100%; font-family:inherit; }
-.search-box input::placeholder { color:var(--text-muted); }
-.filter-select { border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:13px; font-family:inherit; background:#f8fafc; color:var(--text-primary); cursor:pointer; outline:none; }
-.btn-primary { display:flex; align-items:center; gap:6px; background:var(--accent-blue); color:#fff; border:none; border-radius:8px; padding:9px 16px; font-size:13px; font-weight:600; cursor:pointer; white-space:nowrap; font-family:inherit; transition:background 0.15s; }
-.btn-primary:hover { background:#1d4ed8; }
-.btn-primary svg { width:15px; height:15px; }
-.btn-secondary { display:flex; align-items:center; gap:6px; background:#f8fafc; color:var(--text-secondary); border:1px solid var(--border); border-radius:8px; padding:8px 14px; font-size:13px; font-weight:600; cursor:pointer; white-space:nowrap; font-family:inherit; }
-.btn-secondary:hover { background:#f1f5f9; }
-.btn-secondary svg { width:15px; height:15px; }
-.btn-teal { display:flex; align-items:center; gap:6px; background:#0d9488; color:#fff; border:none; border-radius:8px; padding:9px 16px; font-size:13px; font-weight:600; cursor:pointer; white-space:nowrap; font-family:inherit; transition:background 0.15s; }
-.btn-teal:hover { background:#0f766e; }
-.btn-teal svg { width:15px; height:15px; }
-
+.toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
+.search-box{display:flex;align-items:center;gap:8px;background:#f8fafc;border:1px solid var(--border);border-radius:8px;padding:8px 12px;flex:1;min-width:180px;max-width:260px;}
+.search-box svg{color:var(--text-muted);width:15px;height:15px;flex-shrink:0;}
+.search-box input{border:none;background:none;outline:none;font-size:13px;color:var(--text-primary);width:100%;font-family:inherit;}
+.filter-select{border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:13px;font-family:inherit;background:#f8fafc;color:var(--text-primary);cursor:pointer;outline:none;}
+.btn-primary{display:flex;align-items:center;gap:6px;background:var(--accent-blue);color:#fff;border:none;border-radius:8px;padding:9px 16px;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;font-family:inherit;transition:background 0.15s;}
+.btn-primary:hover{background:#1d4ed8;}.btn-primary svg{width:15px;height:15px;}
+.btn-secondary{display:flex;align-items:center;gap:6px;background:#f8fafc;color:var(--text-secondary);border:1px solid var(--border);border-radius:8px;padding:8px 14px;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;font-family:inherit;}
+.btn-secondary:hover{background:#f1f5f9;}
+.btn-teal{display:flex;align-items:center;gap:6px;background:#0d9488;color:#fff;border:none;border-radius:8px;padding:9px 16px;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;font-family:inherit;}
+.btn-teal:hover{background:#0f766e;}
 /* TABLE */
-.table-card { background:var(--surface); border-radius:12px; box-shadow:0 1px 3px rgba(0,0,0,0.06); overflow:hidden; position:relative; }
-.table-loader { position:absolute; inset:0; display:none; align-items:center; justify-content:center; background:rgba(255,255,255,0.8); z-index:10; font-size:13px; color:var(--text-secondary); gap:10px; }
-.spinner { width:20px; height:20px; border:2px solid var(--border); border-top-color:var(--accent-blue); border-radius:50%; animation:spin 0.7s linear infinite; }
-@keyframes spin { to { transform:rotate(360deg); } }
-table { width:100%; border-collapse:collapse; }
-thead th { padding:10px 14px; text-align:left; font-size:11.5px; font-weight:600; color:var(--text-secondary); background:#f8fafc; border-bottom:1px solid var(--border); text-transform:uppercase; letter-spacing:0.4px; }
-tbody tr { border-bottom:1px solid #f1f5f9; transition:background 0.1s; }
-tbody tr:hover { background:#f8fafc; }
-tbody td { padding:11px 14px; font-size:13px; vertical-align:middle; }
-
-.member-avatar { width:32px; height:32px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; font-size:11px; font-weight:700; color:#fff; flex-shrink:0; }
-.badge { display:inline-flex; align-items:center; gap:4px; padding:3px 9px; border-radius:99px; font-size:11.5px; font-weight:600; }
-.badge svg { width:12px; height:12px; }
-.badge-ok     { background:var(--status-ok-bg);     color:var(--status-ok); }
-.badge-late   { background:var(--status-late-bg);   color:var(--status-late); }
-.badge-unpaid { background:var(--status-unpaid-bg); color:var(--status-unpaid); }
-.action-btns { display:flex; gap:6px; }
-.action-btn { width:28px; height:28px; border-radius:6px; border:none; cursor:pointer; display:flex; align-items:center; justify-content:center; transition:filter 0.12s; }
-.action-btn svg { width:13px; height:13px; }
-.action-btn.view { background:#dbeafe; color:#2563eb; }
-.action-btn.edit { background:#fef3c7; color:#d97706; }
-.action-btn.del  { background:#fee2e2; color:#dc2626; }
-.action-btn:hover { filter:brightness(0.88); }
-
-.table-footer { padding:12px 18px; display:flex; align-items:center; justify-content:space-between; border-top:1px solid var(--border); flex-wrap:wrap; gap:10px; }
-.pagination-info { font-size:12px; color:var(--text-secondary); display:flex; align-items:center; gap:8px; }
-.pagination-info select { border:1px solid var(--border); border-radius:6px; padding:3px 6px; font-size:12px; font-family:inherit; }
-.pagination { display:flex; gap:4px; }
-.page-btn { min-width:32px; height:32px; border-radius:6px; border:1px solid var(--border); background:var(--surface); color:var(--text-secondary); font-size:12px; font-weight:500; cursor:pointer; font-family:inherit; padding:0 8px; transition:all 0.12s; }
-.page-btn:hover:not(:disabled) { background:#f1f5f9; }
-.page-btn.active { background:var(--accent-blue); color:#fff; border-color:var(--accent-blue); }
-.page-btn:disabled { opacity:0.4; cursor:not-allowed; }
-
+.table-card{background:var(--surface);border-radius:12px;box-shadow:0 1px 3px rgba(0,0,0,0.06);overflow:hidden;position:relative;}
+.table-loader{position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(255,255,255,0.85);z-index:10;font-size:13px;color:var(--text-secondary);gap:10px;}
+.spinner{width:20px;height:20px;border:2px solid var(--border);border-top-color:var(--accent-blue);border-radius:50%;animation:spin 0.7s linear infinite;}
+@keyframes spin{to{transform:rotate(360deg);}}
+table{width:100%;border-collapse:collapse;}
+thead th{padding:10px 14px;text-align:left;font-size:11px;font-weight:600;color:var(--text-secondary);background:#f8fafc;border-bottom:1px solid var(--border);text-transform:uppercase;letter-spacing:0.4px;}
+tbody tr{border-bottom:1px solid #f1f5f9;transition:background 0.1s;}tbody tr:hover{background:#f8fafc;}
+tbody td{padding:10px 14px;font-size:13px;vertical-align:middle;}
+.av{width:32px;height:32px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:#fff;flex-shrink:0;}
+.badge{display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:99px;font-size:11.5px;font-weight:600;}
+.badge-ok{background:var(--status-ok-bg);color:var(--status-ok);}
+.badge-late{background:var(--status-late-bg);color:var(--status-late);}
+.badge-unpaid{background:var(--status-unpaid-bg);color:var(--status-unpaid);}
+.badge-active{background:var(--status-active-bg);color:var(--status-active);}
+.btn-pay{display:inline-flex;align-items:center;gap:5px;background:#dcfce7;color:#16a34a;border:none;border-radius:6px;padding:5px 10px;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit;transition:background 0.12s;white-space:nowrap;}
+.btn-pay:hover{background:#bbf7d0;}
+.action-btns{display:flex;gap:5px;flex-wrap:wrap;}
+.action-btn{width:28px;height:28px;border-radius:6px;border:none;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:filter 0.12s;}
+.action-btn svg{width:13px;height:13px;}
+.action-btn.view{background:#dbeafe;color:#2563eb;}.action-btn.edit{background:#fef3c7;color:#d97706;}.action-btn.del{background:#fee2e2;color:#dc2626;}.action-btn.gen{background:#ccfbf1;color:#0d9488;font-size:13px;}
+.action-btn:hover{filter:brightness(0.88);}
+.table-footer{padding:12px 18px;display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--border);flex-wrap:wrap;gap:10px;}
+.pagination-info{font-size:12px;color:var(--text-secondary);display:flex;align-items:center;gap:8px;}
+.pagination-info select{border:1px solid var(--border);border-radius:6px;padding:3px 6px;font-size:12px;font-family:inherit;}
+.pagination{display:flex;gap:4px;}
+.page-btn{min-width:32px;height:32px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text-secondary);font-size:12px;font-weight:500;cursor:pointer;font-family:inherit;padding:0 8px;transition:all 0.12s;}
+.page-btn:hover:not(:disabled){background:#f1f5f9;}.page-btn.active{background:var(--accent-blue);color:#fff;border-color:var(--accent-blue);}
+.page-btn:disabled{opacity:0.4;cursor:not-allowed;}
 /* MODALS */
-.modal-overlay { position:fixed; inset:0; background:rgba(15,27,45,0.55); z-index:200; display:none; align-items:center; justify-content:center; padding:16px; }
-.modal-overlay.open { display:flex; }
-.modal { background:var(--surface); border-radius:16px; box-shadow:0 20px 60px rgba(0,0,0,0.25); width:100%; max-width:560px; max-height:90vh; overflow-y:auto; animation:slideUp 0.22s ease; }
-@keyframes slideUp { from { transform:translateY(20px); opacity:0; } }
-.modal-header { padding:20px 24px 16px; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--border); }
-.modal-title { font-size:16px; font-weight:700; }
-.modal-close { background:none; border:none; cursor:pointer; color:var(--text-muted); padding:4px; border-radius:6px; }
-.modal-close svg { width:20px; height:20px; }
-.modal-body { padding:20px 24px; }
-.modal-footer { padding:16px 24px 20px; display:flex; gap:10px; justify-content:flex-end; border-top:1px solid var(--border); }
-.form-grid { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
-.form-group { display:flex; flex-direction:column; gap:5px; }
-.form-group.full { grid-column:1/-1; }
-.form-label { font-size:12px; font-weight:600; color:var(--text-secondary); }
-.form-label .req { color:#ef4444; }
-.form-input,.form-select,.form-textarea { border:1px solid var(--border); border-radius:8px; padding:9px 12px; font-size:13px; font-family:inherit; color:var(--text-primary); background:#fff; outline:none; transition:border-color 0.15s; width:100%; }
-.form-input:focus,.form-select:focus,.form-textarea:focus { border-color:var(--accent-blue); box-shadow:0 0 0 3px rgba(37,99,235,0.1); }
-.form-textarea { resize:vertical; min-height:70px; }
-.btn-cancel { display:flex; align-items:center; gap:6px; background:#f8fafc; color:var(--text-secondary); border:1px solid var(--border); border-radius:8px; padding:9px 18px; font-size:13px; font-weight:600; cursor:pointer; font-family:inherit; }
-.btn-outline-red { display:flex; align-items:center; justify-content:center; gap:6px; padding:9px 18px; border:1px solid #fecaca; border-radius:8px; background:#fff; font-size:13px; font-weight:600; color:#dc2626; cursor:pointer; font-family:inherit; }
-.btn-outline-red:hover { background:#fee2e2; }
-.delete-body { padding:24px; text-align:center; }
-.delete-icon { font-size:40px; margin-bottom:12px; }
-.delete-title { font-size:16px; font-weight:700; margin-bottom:8px; }
-.delete-desc { font-size:13px; color:var(--text-secondary); line-height:1.5; }
-.delete-footer { padding:0 24px 24px; display:flex; gap:10px; }
-.btn-danger { flex:1; background:#dc2626; color:#fff; border:none; border-radius:8px; padding:10px; font-size:13px; font-weight:600; cursor:pointer; font-family:inherit; }
-.btn-danger:hover { background:#b91c1c; }
-
-/* TOAST */
-.toast { position:fixed; bottom:24px; right:24px; background:var(--text-primary); color:#fff; padding:12px 20px; border-radius:10px; font-size:13px; font-weight:500; z-index:999; opacity:0; transform:translateY(12px); transition:all 0.3s; pointer-events:none; }
-.toast.show { opacity:1; transform:translateY(0); }
-.toast.error { background:#dc2626; }
-.toast.success { background:#16a34a; }
-
-/* FOOTER */
-.page-footer { text-align:center; padding:14px; font-size:11.5px; color:var(--text-muted); border-top:1px solid var(--border); background:var(--surface); }
+.modal-overlay{position:fixed;inset:0;background:rgba(15,27,45,0.55);z-index:200;display:none;align-items:center;justify-content:center;padding:16px;}
+.modal-overlay.open{display:flex;}
+.modal{background:var(--surface);border-radius:16px;box-shadow:0 20px 60px rgba(0,0,0,0.25);width:100%;max-width:500px;max-height:90vh;overflow-y:auto;animation:slideUp 0.22s ease;}
+@keyframes slideUp{from{transform:translateY(20px);opacity:0;}}
+.modal-header{padding:20px 24px 16px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);}
+.modal-title{font-size:16px;font-weight:700;}.modal-close{background:none;border:none;cursor:pointer;color:var(--text-muted);padding:4px;border-radius:6px;}
+.modal-close svg{width:20px;height:20px;}.modal-body{padding:20px 24px;}
+.modal-footer{padding:16px 24px 20px;display:flex;gap:10px;justify-content:flex-end;border-top:1px solid var(--border);}
+.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;}
+.form-group{display:flex;flex-direction:column;gap:5px;}.form-group.full{grid-column:1/-1;}
+.form-label{font-size:12px;font-weight:600;color:var(--text-secondary);}.req{color:#ef4444;}
+.form-input,.form-select,.form-textarea{border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:13px;font-family:inherit;color:var(--text-primary);background:#fff;outline:none;transition:border-color 0.15s;width:100%;}
+.form-input:focus,.form-select:focus,.form-textarea:focus{border-color:var(--accent-blue);box-shadow:0 0 0 3px rgba(37,99,235,0.1);}
+.form-textarea{resize:vertical;min-height:70px;}
+.btn-cancel{background:#f8fafc;color:var(--text-secondary);border:1px solid var(--border);border-radius:8px;padding:9px 18px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;}
+.btn-danger-sm{background:#dc2626;color:#fff;border:none;border-radius:8px;padding:10px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;flex:1;}
+/* INFO BANNER */
+.info-tip{background:#dbeafe;border:1px solid #93c5fd;border-radius:10px;padding:12px 16px;font-size:12.5px;color:#1e40af;display:flex;gap:8px;align-items:flex-start;margin-bottom:16px;}
+.info-tip svg{width:15px;height:15px;flex-shrink:0;margin-top:1px;}
+.toast{position:fixed;bottom:24px;right:24px;background:var(--text-primary);color:#fff;padding:12px 20px;border-radius:10px;font-size:13px;font-weight:500;z-index:999;opacity:0;transform:translateY(12px);transition:all 0.3s;pointer-events:none;}
+.toast.show{opacity:1;transform:translateY(0);}.toast.error{background:#dc2626;}.toast.success{background:#16a34a;}
+.page-footer{text-align:center;padding:14px;font-size:11.5px;color:var(--text-muted);border-top:1px solid var(--border);background:var(--surface);}
 </style>
 </head>
 <body>
 
 <!-- SIDEBAR -->
 <aside class="sidebar">
-  <div class="sidebar-logo">
-    <div class="logo-icon">🏦</div>
-    <div class="logo-text"><strong>APCF</strong><span>Members Manager</span></div>
-  </div>
+  <div class="sidebar-logo"><div class="logo-icon">🏦</div><div class="logo-text"><strong>APCF</strong><span>Members Manager</span></div></div>
   <div class="sidebar-subtitle">Système de gestion des membres</div>
-  <a class="nav-item" href="dashboard.html">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Tableau de bord
-  </a>
-  <a class="nav-item" href="membres.html">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Membres
-  </a>
-  <a class="nav-item active" href="cotisation.html">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>Cotisations
-  </a>
-  <a class="nav-item" href="paiement.html">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>Paiements
-  </a>
-  <a class="nav-item" href="Catégories.html">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>Catégories
-  </a>
-  <a class="nav-item" href="statistiques.html">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>Statistiques
-  </a>
-  <a class="nav-item" href="rapports.html">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>Rapports
-  </a>
-  <a class="nav-item" href="parametres.html">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M4.93 4.93a10 10 0 0 0 0 14.14"/></svg>Paramètres
-  </a>
-  <a class="nav-item" href="Utilisateurs.html">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>Utilisateurs
-  </a>
+  <a class="nav-item" href="dashboard.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Tableau de bord</a>
+  <a class="nav-item" href="membres.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Membres</a>
+  <a class="nav-item active" href="cotisations.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>Cotisations</a>
+  <a class="nav-item" href="categories.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>Catégories</a>
+  <a class="nav-item" href="statistiques.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>Statistiques</a>
+  <a class="nav-item" href="rapports.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>Rapports</a>
+  <a class="nav-item" href="parametres.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M4.93 4.93a10 10 0 0 0 0 14.14"/></svg>Paramètres</a>
+  <a class="nav-item" href="utilisateurs.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>Utilisateurs</a>
   <div class="sidebar-footer">
-    <div class="year-selector">
-      <div><div class="label">Exercice en cours</div><div class="year">2026</div></div>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><polyline points="6 9 12 15 18 9"/></svg>
-    </div>
-    <div class="logout-btn">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>Déconnexion
-    </div>
+    <div class="year-selector"><div><div class="label">Exercice en cours</div><div class="year">2026</div></div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><polyline points="6 9 12 15 18 9"/></svg></div>
+    <button class="logout-btn" onclick="window.location.href='login.html'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>Déconnexion</button>
   </div>
 </aside>
 
@@ -701,14 +815,8 @@ tbody td { padding:11px 14px; font-size:13px; vertical-align:middle; }
       <span class="topbar-title">Cotisations</span>
     </div>
     <div class="topbar-right">
-      <button class="notif-btn">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-        <span class="notif-badge">3</span>
-      </button>
-      <div class="user-chip">
-        <div class="user-avatar-top">AA</div>
-        <div><div class="user-name">Admin APCF</div><div class="user-role">Administrateur</div></div>
-      </div>
+      <button class="notif-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span class="notif-badge">0</span></button>
+      <div class="user-chip"><div class="user-avatar-top">AA</div><div><div class="user-name">Admin APCF</div><div class="user-role">Administrateur</div></div></div>
     </div>
   </header>
 
@@ -716,100 +824,148 @@ tbody td { padding:11px 14px; font-size:13px; vertical-align:middle; }
 
     <!-- STATS -->
     <div class="stat-strip">
-      <div class="stat-card">
-        <div class="stat-icon blue"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></div>
-        <div><div class="stat-label">Total cotisations</div><div class="stat-value" id="statTotal">—</div></div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-icon green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg></div>
-        <div><div class="stat-label">Payées</div><div class="stat-value" id="statPayees">—</div></div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-icon orange"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></div>
-        <div><div class="stat-label">En retard</div><div class="stat-value" id="statRetard">—</div></div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-icon red"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg></div>
-        <div><div class="stat-label">Non payées</div><div class="stat-value" id="statNonPaye">—</div></div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-icon purple"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg></div>
-        <div><div class="stat-label">Montant collecté</div><div class="stat-value sm" id="statMontant">—</div></div>
+      <div class="stat-card"><div class="stat-icon" style="background:#dbeafe">💰</div><div><div class="stat-label">Total cotisations</div><div class="stat-value" id="statTotal">—</div></div></div>
+      <div class="stat-card"><div class="stat-icon" style="background:#dcfce7">✅</div><div><div class="stat-label">Payées</div><div class="stat-value" id="statPayees">—</div></div></div>
+      <div class="stat-card"><div class="stat-icon" style="background:#fef3c7">⏳</div><div><div class="stat-label">En retard</div><div class="stat-value" id="statRetard">—</div></div></div>
+      <div class="stat-card"><div class="stat-icon" style="background:#fee2e2">❌</div><div><div class="stat-label">Non payées</div><div class="stat-value" id="statNonPaye">—</div></div></div>
+      <div class="stat-card"><div class="stat-icon" style="background:#ede9fe">💵</div><div><div class="stat-label">Montant total collecté</div><div class="stat-value" style="font-size:13px;font-weight:800" id="statMontant">—</div></div></div>
+      <div class="stat-card" style="flex-direction:column;align-items:flex-start;gap:4px">
+        <div style="font-size:11px;font-weight:700;color:var(--accent-blue)">CE MOIS — <span id="statMoisLabel">—</span></div>
+        <div style="font-size:13px;font-weight:800" id="statMoisPayees">—</div>
+        <div style="font-size:11px;color:var(--text-muted)" id="statMoisMontant">—</div>
       </div>
     </div>
 
-    <!-- TOOLBAR -->
-    <div class="toolbar">
-      <div class="search-box">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-        <input id="searchInput" type="text" placeholder="Rechercher un membre…">
-      </div>
-      <select id="filterStatut" class="filter-select">
-        <option value="">Tous les statuts</option>
-        <option>Payé</option>
-        <option>En retard</option>
-        <option>Non payé</option>
-      </select>
-      <select id="filterMois" class="filter-select"></select>
-      <select id="filterAnnee" class="filter-select"></select>
-      <button class="btn-secondary" onclick="exportCSV()">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-        Exporter CSV
-      </button>
-      <button class="btn-teal" onclick="openBulkModal()">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-        Générer pour tous
-      </button>
-      <button class="btn-primary" onclick="openAddModal()">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-        Nouvelle cotisation
-      </button>
-    </div>
+    <!-- SECTION LISTE -->
+    <div id="sectionListe">
 
-    <!-- TABLE -->
-    <div class="table-card">
-      <div class="table-loader" id="tableLoader">
-        <div class="spinner"></div> Chargement…
+      <!-- INFO BANNER -->
+      <div class="info-tip">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+        <div>💡 <strong>Astuce :</strong> Clique sur <strong>"⚡ Générer cotisations"</strong> pour créer automatiquement toutes les cotisations manquantes de tous les membres depuis leur date d'inscription. Clique sur le nom d'un membre pour voir son <strong>historique complet</strong>.</div>
       </div>
-      <table>
-        <thead>
-          <tr>
-            <th>N°</th>
-            <th>Membre</th>
-            <th>Période</th>
-            <th>Montant</th>
-            <th>Date paiement</th>
-            <th>Statut</th>
-            <th>Référence</th>
-            <th>Actions</th>
-          </tr>
-        </thead>
-        <tbody id="cotisTableBody">
-          <tr><td colspan="8" style="text-align:center;padding:40px;color:var(--text-muted)">
-            <div class="spinner" style="margin:0 auto 8px"></div>Connexion à Firebase…
-          </td></tr>
-        </tbody>
-      </table>
-      <div class="table-footer">
-        <div class="pagination-info">
-          <span id="paginationInfo">—</span>
-          &nbsp;| Afficher
-          <select id="pageSizeSelect">
-            <option value="10">10</option>
-            <option value="25">25</option>
-            <option value="50">50</option>
-          </select>
-          par page
+
+      <!-- TOOLBAR -->
+      <div class="toolbar">
+        <div class="search-box">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input id="searchInput" type="text" placeholder="Rechercher un membre…">
         </div>
-        <div class="pagination" id="paginationBtns"></div>
+        <select id="filterStatut" class="filter-select">
+          <option value="">Tous les statuts</option>
+          <option value="À jour">✓ À jour</option>
+          <option value="En retard">⏳ En retard</option>
+          <option value="Non payé">✕ Non payé</option>
+          <option value="Aucune cotisation">— Aucune cotisation générée</option>
+        </select>
+        <button class="btn-secondary" onclick="exportCSV()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          Exporter CSV
+        </button>
+        <button class="btn-teal" onclick="openModal('genModal')">
+          ⚡ Générer cotisations
+        </button>
+        <button class="btn-primary" onclick="openAddModalMembre()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          Nouvelle cotisation
+        </button>
       </div>
+
+      <!-- TABLE -->
+      <div class="table-card">
+        <div class="table-loader" id="tableLoader"><div class="spinner"></div> Chargement…</div>
+        <table>
+          <thead>
+            <tr>
+              <th>N°</th><th>Membre</th><th>Inscrit le</th>
+              <th style="text-align:center">Total mois</th>
+              <th style="text-align:center">Payés</th>
+              <th style="text-align:center">Impayés</th>
+              <th>Statut global</th><th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="cotisTableBody">
+            <tr><td colspan="8" style="text-align:center;padding:40px;color:var(--text-muted)"><div class="spinner" style="margin:0 auto 8px"></div>Chargement…</td></tr>
+          </tbody>
+        </table>
+        <div class="table-footer">
+          <div class="pagination-info">
+            <span id="paginationInfo">—</span> &nbsp;| Afficher
+            <select id="pageSizeSelect"><option value="15">15</option><option value="25">25</option><option value="50">50</option></select> par page
+          </div>
+          <div class="pagination" id="paginationBtns"></div>
+        </div>
+      </div>
+
+    </div><!-- /sectionListe -->
+
+    <!-- SECTION VUE MEMBRE -->
+    <div id="sectionMembre" style="display:none">
+      <div id="vueMembre"></div>
     </div>
 
-  </div>
+  </div><!-- /content -->
   <footer class="page-footer">© 2026 APCF — Tous droits réservés.</footer>
 </div>
 
-<!-- ══ MODAL AJOUT/MODIFICATION ══ -->
+<!-- ══ MODAL GÉNÉRATION ══ -->
+<div class="modal-overlay" id="genModal">
+  <div class="modal" style="max-width:460px">
+    <div class="modal-header">
+      <span class="modal-title">⚡ Générer les cotisations</span>
+      <button class="modal-close" onclick="closeModal('genModal')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+    </div>
+    <div class="modal-body">
+      <div class="info-tip">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+        <div>Génère automatiquement <strong>toutes les cotisations manquantes</strong> pour chaque membre actif depuis sa <strong>date d'inscription</strong> jusqu'au mois courant. Les cotisations existantes ne sont pas modifiées.</div>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Montant mensuel par défaut (FCFA) <span class="req">*</span></label>
+        <input id="montantDefaut" class="form-input" type="number" min="0" value="5000" placeholder="5000">
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-cancel" onclick="closeModal('genModal')">Annuler</button>
+      <button class="btn-teal" id="btnGenTous" onclick="genererTousMembres()" style="padding:9px 18px;border:none;border-radius:8px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;color:#fff;background:#0d9488">
+        ⚡ Générer pour tous les membres
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- ══ MODAL PAIEMENT RAPIDE ══ -->
+<div class="modal-overlay" id="payModal">
+  <div class="modal" style="max-width:420px">
+    <div class="modal-header">
+      <span class="modal-title">✅ Enregistrer le paiement</span>
+      <button class="modal-close" onclick="closeModal('payModal')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="payId">
+      <input type="hidden" id="payMembreId">
+      <div class="form-grid">
+        <div class="form-group">
+          <label class="form-label">Date de paiement <span class="req">*</span></label>
+          <input id="payDate" class="form-input" type="date">
+        </div>
+        <div class="form-group">
+          <label class="form-label">Référence / N° reçu</label>
+          <input id="payRef" class="form-input" type="text" placeholder="Ex: REC-2026-001">
+        </div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-cancel" onclick="closeModal('payModal')">Annuler</button>
+      <button class="btn-primary" id="payBtn" onclick="confirmerPaiement()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+        Confirmer le paiement
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- ══ MODAL AJOUT/MODIF COTISATION ══ -->
 <div class="modal-overlay" id="cotisModal">
   <div class="modal">
     <div class="modal-header">
@@ -821,46 +977,40 @@ tbody td { padding:11px 14px; font-size:13px; vertical-align:middle; }
         <div class="form-grid">
           <div class="form-group full">
             <label class="form-label">Membre <span class="req">*</span></label>
-            <select id="fieldMembre" class="form-select"><option value="">— Choisir un membre —</option></select>
+            <select id="fMembre" class="form-select"><option value="">— Choisir —</option></select>
           </div>
           <div class="form-group">
             <label class="form-label">Mois <span class="req">*</span></label>
-            <select id="fieldMois" class="form-select">
-              <option value="1">Janvier</option><option value="2">Février</option>
-              <option value="3">Mars</option><option value="4">Avril</option>
-              <option value="5">Mai</option><option value="6">Juin</option>
-              <option value="7">Juillet</option><option value="8">Août</option>
-              <option value="9">Septembre</option><option value="10">Octobre</option>
-              <option value="11">Novembre</option><option value="12">Décembre</option>
+            <select id="fMois" class="form-select">
+              <option value="1">Janvier</option><option value="2">Février</option><option value="3">Mars</option>
+              <option value="4">Avril</option><option value="5">Mai</option><option value="6">Juin</option>
+              <option value="7">Juillet</option><option value="8">Août</option><option value="9">Septembre</option>
+              <option value="10">Octobre</option><option value="11">Novembre</option><option value="12">Décembre</option>
             </select>
           </div>
           <div class="form-group">
             <label class="form-label">Année <span class="req">*</span></label>
-            <input id="fieldAnnee" class="form-input" type="number" min="2020" max="2099" placeholder="2026">
+            <input id="fAnnee" class="form-input" type="number" min="2020" max="2099" placeholder="2026">
           </div>
           <div class="form-group">
             <label class="form-label">Montant (FCFA) <span class="req">*</span></label>
-            <input id="fieldMontant" class="form-input" type="number" min="0" placeholder="5000">
+            <input id="fMontant" class="form-input" type="number" min="0" placeholder="5000">
           </div>
           <div class="form-group">
             <label class="form-label">Statut</label>
-            <select id="fieldStatut" class="form-select">
-              <option value="Non payé">Non payé</option>
-              <option value="En retard">En retard</option>
-              <option value="Payé">Payé</option>
-            </select>
+            <select id="fStatut" class="form-select"><option value="Non payé">Non payé</option><option value="En retard">En retard</option><option value="Payé">Payé</option></select>
           </div>
           <div class="form-group">
             <label class="form-label">Date de paiement</label>
-            <input id="fieldDatePaiement" class="form-input" type="date">
+            <input id="fDatePaiement" class="form-input" type="date">
           </div>
           <div class="form-group">
-            <label class="form-label">Référence / Reçu</label>
-            <input id="fieldReference" class="form-input" type="text" placeholder="Ex: REC-2026-001">
+            <label class="form-label">Référence</label>
+            <input id="fReference" class="form-input" type="text" placeholder="REC-2026-001">
           </div>
           <div class="form-group full">
             <label class="form-label">Notes</label>
-            <textarea id="fieldNotes" class="form-textarea" placeholder="Remarques éventuelles…"></textarea>
+            <textarea id="fNotes" class="form-textarea" placeholder="Remarques…"></textarea>
           </div>
         </div>
       </form>
@@ -875,70 +1025,17 @@ tbody td { padding:11px 14px; font-size:13px; vertical-align:middle; }
   </div>
 </div>
 
-<!-- ══ MODAL GÉNÉRATION EN MASSE ══ -->
-<div class="modal-overlay" id="bulkModal">
-  <div class="modal" style="max-width:440px">
-    <div class="modal-header">
-      <span class="modal-title">Générer les cotisations</span>
-      <button class="modal-close" onclick="closeModal('bulkModal')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
-    </div>
-    <div class="modal-body">
-      <p style="font-size:13px;color:var(--text-secondary);margin-bottom:16px;line-height:1.6">
-        Génère automatiquement une cotisation <strong>Non payé</strong> pour tous les membres actifs qui n'ont pas encore de cotisation pour la période choisie.
-      </p>
-      <div class="form-grid">
-        <div class="form-group">
-          <label class="form-label">Mois <span class="req">*</span></label>
-          <select id="bulkMois" class="form-select">
-            <option value="1">Janvier</option><option value="2">Février</option>
-            <option value="3">Mars</option><option value="4">Avril</option>
-            <option value="5">Mai</option><option value="6">Juin</option>
-            <option value="7">Juillet</option><option value="8">Août</option>
-            <option value="9">Septembre</option><option value="10">Octobre</option>
-            <option value="11">Novembre</option><option value="12">Décembre</option>
-          </select>
-        </div>
-        <div class="form-group">
-          <label class="form-label">Année <span class="req">*</span></label>
-          <input id="bulkAnnee" class="form-input" type="number" min="2020" max="2099" placeholder="2026">
-        </div>
-        <div class="form-group full">
-          <label class="form-label">Montant par membre (FCFA) <span class="req">*</span></label>
-          <input id="bulkMontant" class="form-input" type="number" min="0" placeholder="5000">
-        </div>
-      </div>
-    </div>
-    <div class="modal-footer">
-      <button class="btn-cancel" onclick="closeModal('bulkModal')">Annuler</button>
-      <button class="btn-teal" id="bulkBtn" onclick="generateBulk()" style="display:flex;align-items:center;gap:6px;padding:9px 18px;font-size:13px;font-weight:600;border:none;border-radius:8px;cursor:pointer;font-family:inherit;color:#fff;background:#0d9488">
-        ⚡ Générer
-      </button>
-    </div>
-  </div>
-</div>
-
-<!-- ══ MODAL DÉTAIL ══ -->
-<div class="modal-overlay" id="detailModal">
-  <div class="modal">
-    <div class="modal-header">
-      <span class="modal-title">Détail de la cotisation</span>
-      <button class="modal-close" onclick="closeModal('detailModal')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
-    </div>
-    <div class="modal-body" id="detailContent"></div>
-  </div>
-</div>
-
 <!-- ══ MODAL SUPPRESSION ══ -->
 <div class="modal-overlay" id="deleteModal">
   <div class="modal" style="max-width:400px">
-    <div class="delete-body">
-      <div class="delete-icon">🗑️</div>
-      <div class="delete-title">Supprimer cette cotisation ?</div>
-      <p class="delete-desc">Cette action est irréversible.</p>
+    <div style="padding:24px;text-align:center">
+      <div style="font-size:40px;margin-bottom:12px">🗑️</div>
+      <div style="font-size:16px;font-weight:700;margin-bottom:8px">Supprimer cette cotisation ?</div>
+      <p style="font-size:13px;color:var(--text-secondary)">Cette action est irréversible.</p>
     </div>
-    <div class="delete-footer">
+    <div style="padding:0 24px 24px;display:flex;gap:10px">
       <button class="btn-cancel" style="flex:1" onclick="closeModal('deleteModal')">Annuler</button>
-      <button class="btn-danger" id="confirmDeleteBtn">Supprimer</button>
+      <button class="btn-danger-sm" id="confirmDeleteBtn">Supprimer</button>
     </div>
   </div>
 </div>

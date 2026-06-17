@@ -14,7 +14,7 @@
     from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
   // 🔑 REMPLACE CES VALEURS PAR TES CLÉS FIREBASE
-  const firebaseConfig = {
+ const firebaseConfig = {
     apiKey: "AIzaSyCvPl-j3UE00QghY-68X52LGLS-CAkLHoE",
     authDomain: "comptabilite-616ad.firebaseapp.com",
     projectId: "comptabilite-616ad",
@@ -22,7 +22,6 @@
     messagingSenderId: "188026509827",
     appId: "1:188026509827:web:4eccb5a772acb094c64c36"
   };
-
   const app  = initializeApp(firebaseConfig);
   const db   = getFirestore(app);
   const auth = getAuth(app);
@@ -55,15 +54,17 @@
   // ══════════════════════════════════════
   async function loadAll() {
     try {
-      const [mSnap, cSnap, pSnap] = await Promise.all([
+      const [mSnap, cSnap, pSnap, dSnap] = await Promise.all([
         getDocs(collection(db,"membres")),
         getDocs(collection(db,"cotisations")),
-        getDocs(collection(db,"paiements"))
+        getDocs(collection(db,"paiements")),
+        getDocs(collection(db,"depenses")).catch(()=>({docs:[]}))
       ]);
 
       const membres     = mSnap.docs.map(d=>({id:d.id,...d.data()}));
       const cotisations = cSnap.docs.map(d=>({id:d.id,...d.data()}));
       const paiements   = pSnap.docs.map(d=>({id:d.id,...d.data()}));
+      const depenses     = dSnap.docs.map(d=>({id:d.id,...d.data()}));
 
       const now    = new Date();
       const moisC  = now.getMonth()+1;
@@ -74,23 +75,41 @@
       const ajour   = membres.filter(m=>m.statutCotisation==="À jour").length;
       const retard  = membres.filter(m=>m.statutCotisation==="En retard").length;
       const nonPaye = membres.filter(m=>m.statutCotisation==="Non payé").length;
-      const collecte= paiements
-        .filter(p=>p.statut==="Confirmé"&&p.mois===moisC&&p.annee===anneeC)
-        .reduce((s,p)=>s+(Number(p.montant)||0),0);
-      const objectif= total*5000;
-      const pct     = objectif ? Math.min(Math.round(collecte/objectif*100),100) : 0;
+
+      // Cotisations payées = source de vérité pour les montants collectés (paiements confirmés ou cotisations marquées payées)
+      const collecteMois  = cotisations
+        .filter(c=>c.statut==="Payé"&&c.mois===moisC&&c.annee===anneeC)
+        .reduce((s,c)=>s+(Number(c.montant)||0),0);
+      const collecteTotal = cotisations
+        .filter(c=>c.statut==="Payé")
+        .reduce((s,c)=>s+(Number(c.montant)||0),0);
+
+      const depensesMois  = depenses
+        .filter(d=>d.mois===moisC&&d.annee===anneeC)
+        .reduce((s,d)=>s+(Number(d.montant)||0),0);
+      const depensesTotal = depenses
+        .reduce((s,d)=>s+(Number(d.montant)||0),0);
+
+      const soldeNet  = collecteTotal - depensesTotal;
+      const objectif  = total*5000;
+      const pct       = objectif ? Math.min(Math.round(collecteMois/objectif*100),100) : 0;
 
       set("kpiTotal",    total||"0");
       set("kpiAjour",    ajour||"0");
       set("kpiRetard",   retard||"0");
       set("kpiNonPaye",  nonPaye||"0");
-      set("kpiCollecte", collecte.toLocaleString("fr-FR")+" FCFA");
-      set("kpiObjectif", `Objectif : ${objectif.toLocaleString("fr-FR")} FCFA`);
-      set("kpiPct",      pct+"%");
       set("kpiAjourPct", total?`${Math.round(ajour/total*100)}% des membres`:"—");
       set("kpiRetardPct",total?`${Math.round(retard/total*100)}% des membres`:"—");
       set("kpiNonPayePct",total?`${Math.round(nonPaye/total*100)}% des membres`:"—");
-      document.getElementById("kpiBar").style.width = pct+"%";
+
+      // ── Carte Trésorerie (remplace l'ancienne logique simple) ──
+      set("kpiSolde", (soldeNet>=0?"+":"")+soldeNet.toLocaleString("fr-FR")+" FCFA");
+      document.getElementById("kpiSolde").style.color = soldeNet>=0 ? "#16a34a" : "#dc2626";
+      set("kpiSoldeSub", `Collecté : ${collecteTotal.toLocaleString("fr-FR")} F — Dépensé : ${depensesTotal.toLocaleString("fr-FR")} F`);
+      const pctDep = collecteTotal ? Math.min(Math.round(depensesTotal/collecteTotal*100),100) : 0;
+      document.getElementById("kpiSoldeBar").style.width = pctDep+"%";
+      document.getElementById("kpiSoldeBar").style.background = pctDep>90?"#dc2626":pctDep>70?"#d97706":"#7c3aed";
+      set("kpiSoldePct", pctDep+"% dépensé");
 
       // ── Table membres ──
       renderMembresTable(membres.slice(0,8));
@@ -106,7 +125,7 @@
       const cMois  = cotisations.filter(c=>c.mois===moisC&&c.annee===anneeC);
       const cAjour = cMois.filter(c=>c.statut==="Payé").length;
       const cRet   = cMois.filter(c=>c.statut==="En retard").length;
-      set("ovCollecte",  collecte.toLocaleString("fr-FR")+" FCFA");
+      set("ovCollecte",  collecteMois.toLocaleString("fr-FR")+" FCFA");
       set("ovObjectif",  objectif.toLocaleString("fr-FR")+" FCFA");
       set("ovAjour",     cAjour);
       set("ovRetard",    cRet);
@@ -115,12 +134,11 @@
       set("kpiPctLabel", pct+"%");
       document.getElementById("ovBar").style.width = pct+"%";
 
-      // ── Derniers paiements ──
-      const derniers = paiements
-        .filter(p=>p.statut==="Confirmé")
+      // ── Dépenses récentes (remplace "derniers paiements") ──
+      const derniersDep = depenses
         .sort((a,b)=>(b.createdAt?.seconds||0)-(a.createdAt?.seconds||0))
         .slice(0,4);
-      renderDerniersPaiements(derniers, membres);
+      renderDerniersPaiements(derniersDep);
 
       // ── Retards ──
       const enRetard = cotisations
@@ -222,23 +240,24 @@
     set("lgNonPaye",`${nonPaye} (${Math.round(nonPaye/total*100)}%)`);
   }
 
-  // ── Derniers paiements ──
-  function renderDerniersPaiements(paiements, membres) {
+  // ── Dépenses récentes ──
+  function renderDerniersPaiements(depenses) {
     const tbody=document.getElementById("derniersPaiBody");
-    if (!paiements.length) {
+    if (!depenses.length) {
       tbody.innerHTML=`<tr><td colspan="5" style="text-align:center;padding:20px;color:#94a3b8;font-size:12px">
-        Aucun paiement enregistré — <a href="paiements.html" style="color:#2563eb;font-weight:600;text-decoration:none">Enregistrer un paiement</a>
+        Aucune dépense enregistrée — <a href="depenses.html" style="color:#2563eb;font-weight:600;text-decoration:none">Enregistrer une dépense</a>
       </td></tr>`;
       return;
     }
-    tbody.innerHTML = paiements.map(p=>{
-      const m=membres.find(x=>x.id===p.membreId);
+    const CAT_ICONS = { loyer:"🏢", materiel:"🛠️", evenement:"🎉", transport:"🚗", communication:"📢", formation:"📚", salaire:"👔", banque:"🏦", restauration:"🍽️", autre:"📦" };
+    tbody.innerHTML = depenses.map(d=>{
+      const icon = CAT_ICONS[d.categorie]||"📦";
       return `<tr>
-        <td style="font-weight:600;font-size:12.5px">${m?`${m.nom||""} ${m.prenom||""}`:"—"}</td>
-        <td style="font-size:12px;color:#64748b">${p.mois&&p.annee?`${MOIS_FR[p.mois-1]} ${p.annee}`:"—"}</td>
-        <td style="font-weight:700;font-size:12.5px">${p.montant?Number(p.montant).toLocaleString("fr-FR")+" FCFA":"—"}</td>
-        <td style="font-size:12px;color:#64748b">${p.datePaiement||"—"}</td>
-        <td><span class="badge badge-ok" style="font-size:10.5px">Payé</span></td>
+        <td style="font-weight:600;font-size:12.5px">${icon} ${d.libelle||"—"}</td>
+        <td style="font-size:12px;color:#64748b">${d.mois&&d.annee?`${MOIS_FR[d.mois-1]} ${d.annee}`:"—"}</td>
+        <td style="font-weight:700;font-size:12.5px;color:#dc2626">${d.montant?Number(d.montant).toLocaleString("fr-FR")+" FCFA":"—"}</td>
+        <td style="font-size:12px;color:#64748b">${d.dateDepense||"—"}</td>
+        <td><span class="badge ${d.statut==='Payé'?'badge-ok':'badge-late'}" style="font-size:10.5px">${d.statut||"—"}</span></td>
       </tr>`;
     }).join("");
   }
@@ -413,7 +432,7 @@
   <div class="sidebar-subtitle">Système de gestion des membres</div>
   <a class="nav-item active" href="dashboard.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Tableau de bord</a>
   <a class="nav-item" href="membres.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Membres</a>
-  <a class="nav-item" href="cotisation.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>Cotisations</a>
+  <a class="nav-item" href="cotisations.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>Cotisations</a>
   <a class="nav-item" href="paiements.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>Paiements</a>
   <a class="nav-item" href="categories.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>Catégories</a>
   <a class="nav-item" href="statistiques.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>Statistiques</a>
@@ -472,14 +491,14 @@
           <div class="stat-body"><div class="stat-label">Membres non payés</div><div class="stat-value" id="kpiNonPaye">0</div><div class="stat-sub" id="kpiNonPayePct">—</div></div>
         </div>
         <div class="stat-card">
-          <div class="stat-icon purple"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div>
+          <div class="stat-icon purple"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></div>
           <div class="stat-body">
-            <div class="stat-label">Total cotisations (ce mois)</div>
-            <div class="stat-value purple" id="kpiCollecte">0 FCFA</div>
-            <div class="stat-sub" id="kpiObjectif">Objectif : 0 FCFA</div>
+            <div class="stat-label">⚖️ Trésorerie (solde net)</div>
+            <div class="stat-value purple" id="kpiSolde">0 FCFA</div>
+            <div class="stat-sub" id="kpiSoldeSub">—</div>
             <div class="stat-progress">
-              <div class="progress-bar"><div class="progress-fill" id="kpiBar" style="width:0%"></div></div>
-              <div style="font-size:10px;color:var(--text-muted);margin-top:2px" id="kpiPct">0%</div>
+              <div class="progress-bar"><div class="progress-fill" id="kpiSoldeBar" style="width:0%;background:#7c3aed"></div></div>
+              <div style="font-size:10px;color:var(--text-muted);margin-top:2px" id="kpiSoldePct">0% dépensé</div>
             </div>
           </div>
         </div>
@@ -550,11 +569,11 @@
         </div>
         <div class="overview-card">
           <div class="payments-header">
-            <span class="overview-title" style="margin-bottom:0">Derniers paiements enregistrés</span>
-            <a href="paiements.html" class="view-link">Voir tout</a>
+            <span class="overview-title" style="margin-bottom:0">📤 Dépenses récentes</span>
+            <a href="depenses.html" class="view-link">Voir tout</a>
           </div>
           <table class="payments-table">
-            <thead><tr><th>Membre</th><th>Mois</th><th>Montant</th><th>Date paiement</th><th>Statut</th></tr></thead>
+            <thead><tr><th>Libellé</th><th>Mois</th><th>Montant</th><th>Date</th><th>Statut</th></tr></thead>
             <tbody id="derniersPaiBody">
               <tr><td colspan="5" style="text-align:center;padding:20px;color:#94a3b8;font-size:12px">Chargement…</td></tr>
             </tbody>
