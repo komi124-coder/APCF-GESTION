@@ -6,11 +6,14 @@
 <title>APCF Gestion+ — Rapports</title>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 
+<!-- PDF Export Libraries -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
   import { getFirestore, collection, getDocs } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-  // 🔑 REMPLACE CES VALEURS PAR TES CLÉS FIREBASE
   const firebaseConfig = {
     apiKey: "AIzaSyCvPl-j3UE00QghY-68X52LGLS-CAkLHoE",
     authDomain: "comptabilite-616ad.firebaseapp.com",
@@ -46,7 +49,6 @@
       allPaiements   = pSnap.docs.map(d=>({id:d.id,...d.data()}));
     } catch(e) { showToast("Erreur : "+e.message,"error"); }
 
-    // Peupler les sélecteurs d'années
     const years = [...new Set([
       ...allCotisations.map(c=>c.annee),
       ...allPaiements.map(p=>p.annee)
@@ -160,7 +162,7 @@
     if (statut) data = data.filter(p=>p.statut===statut);
     const now = new Date().toLocaleDateString("fr-FR");
 
-    const total   = data.reduce((s,p)=>s+(Number(p.montant)||0),0);
+    const total    = data.reduce((s,p)=>s+(Number(p.montant)||0),0);
     const confirmes= data.filter(p=>p.statut==="Confirmé").length;
 
     const rows = data.map((p,i)=>{
@@ -246,7 +248,6 @@
     const attendu = cAnnee.reduce((s,c)=>s+(Number(c.montant)||0),0);
     const taux    = attendu ? Math.round(collecte/attendu*100) : 0;
 
-    // Tableau mensuel
     const mensuel = MOIS_FR.map((mNom,i)=>{
       const mois    = i+1;
       const cMois   = cAnnee.filter(c=>c.mois===mois);
@@ -284,16 +285,132 @@
   };
 
   // ══════════════════════════════════════
-  // MOTEUR D'IMPRESSION PDF
+  // MOTEUR D'EXPORT PDF
   // ══════════════════════════════════════
   function printRapport(titre, sousTitre, contenu) {
     const assoc = localStorage.getItem("apcf_nom_assoc") || "APCF";
-   
 
-    const win = window.open("","_blank","width=900,height=700");
-    win.document.write(html);
-    win.document.close();
-    showToast("Rapport généré — Fenêtre d'impression ouverte !");
+    // Créer un conteneur temporaire invisible hors écran
+    const container = document.createElement("div");
+    container.style.cssText = `
+      position:fixed; left:-9999px; top:0;
+      width:900px; background:#fff; padding:40px;
+      font-family:'Inter',sans-serif; font-size:13px; color:#0f172a;
+      line-height:1.5;
+    `;
+
+    container.innerHTML = `
+      <style>
+        table { width:100%; border-collapse:collapse; margin-top:10px; font-size:12px; }
+        th { background:#1e3a5f; color:#fff; padding:8px 10px; text-align:left; font-weight:600; }
+        td { padding:7px 10px; border-bottom:1px solid #e2e8f0; }
+        tr:nth-child(even) td { background:#f8fafc; }
+        .badge-cell { font-weight:600; font-size:11px; }
+        .badge-cell.ok     { color:#16a34a; }
+        .badge-cell.warn   { color:#d97706; }
+        .badge-cell.bad    { color:#dc2626; }
+        .badge-cell.neutral{ color:#64748b; }
+        .summary-row { display:flex; gap:12px; margin-bottom:16px; }
+        .sum-box { flex:1; border-radius:8px; padding:12px 14px; text-align:center; }
+        .sum-box.ok    { background:#dcfce7; }
+        .sum-box.warn  { background:#fef3c7; }
+        .sum-box.bad   { background:#fee2e2; }
+        .sum-box.blue  { background:#dbeafe; }
+        .sum-box.green { background:#dcfce7; }
+        .sum-val { font-size:18px; font-weight:800; }
+        .sum-lbl { font-size:11px; color:#64748b; margin-top:2px; }
+        .rapport-footer-note { margin-top:14px; font-size:12px; color:#64748b; }
+      </style>
+
+      <!-- EN-TÊTE DU RAPPORT -->
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #1e3a5f;padding-bottom:16px;margin-bottom:20px;">
+        <div>
+          <div style="font-size:22px;font-weight:800;color:#1e3a5f;">${assoc}</div>
+          <div style="font-size:12px;color:#64748b;margin-top:2px;">Association des Professionnels du Cadastre et du Foncier</div>
+        </div>
+        <div style="text-align:right;">
+          <div style="font-size:10px;color:#94a3b8;text-transform:uppercase;letter-spacing:0.5px;">Généré le</div>
+          <div style="font-size:12px;font-weight:600;">${new Date().toLocaleDateString("fr-FR")}</div>
+        </div>
+      </div>
+
+      <!-- TITRE DU RAPPORT -->
+      <div style="margin-bottom:20px;">
+        <h1 style="font-size:17px;font-weight:800;color:#0f172a;margin-bottom:4px;">${titre}</h1>
+        <div style="font-size:12px;color:#64748b;">${sousTitre}</div>
+      </div>
+
+      <!-- CONTENU DYNAMIQUE -->
+      <div>${contenu}</div>
+
+      <!-- PIED DE PAGE -->
+      <div style="margin-top:30px;padding-top:12px;border-top:1px solid #e2e8f0;display:flex;justify-content:space-between;font-size:10px;color:#94a3b8;">
+        <span>${assoc} — Rapport officiel</span>
+        <span>Document généré automatiquement par APCF Gestion+</span>
+      </div>
+    `;
+
+    document.body.appendChild(container);
+    showToast("Génération du PDF en cours…");
+
+    setTimeout(() => {
+      html2canvas(container, {
+        scale: 2,
+        useCORS: true,
+        backgroundColor: "#ffffff",
+        width: 900
+      }).then(canvas => {
+        const { jsPDF } = window.jspdf;
+        const pdf = new jsPDF({ orientation:"portrait", unit:"mm", format:"a4" });
+
+        const pageWidth  = pdf.internal.pageSize.getWidth();  // 210mm
+        const pageHeight = pdf.internal.pageSize.getHeight(); // 297mm
+        const margin     = 10; // mm
+
+        const imgWidth  = pageWidth - margin * 2;
+        const ratio     = canvas.width / imgWidth;
+        const imgHeight = canvas.height / ratio;
+
+        // Gestion multi-pages si le contenu dépasse une page A4
+        let yRemaining = imgHeight;
+        let yCanvas    = 0;
+        let page       = 0;
+        const sliceHeightMm = pageHeight - margin * 2;
+
+        while (yRemaining > 0) {
+          if (page > 0) pdf.addPage();
+
+          const sliceHeightPx = Math.min(sliceHeightMm * ratio, canvas.height - yCanvas);
+
+          const sliceCanvas    = document.createElement("canvas");
+          sliceCanvas.width    = canvas.width;
+          sliceCanvas.height   = sliceHeightPx;
+
+          const ctx = sliceCanvas.getContext("2d");
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height);
+          ctx.drawImage(canvas, 0, yCanvas, canvas.width, sliceHeightPx, 0, 0, canvas.width, sliceHeightPx);
+
+          const imgData      = sliceCanvas.toDataURL("image/jpeg", 0.95);
+          const sliceHeightRendered = sliceHeightPx / ratio;
+          pdf.addImage(imgData, "JPEG", margin, margin, imgWidth, sliceHeightRendered);
+
+          yCanvas    += sliceHeightPx;
+          yRemaining -= sliceHeightMm;
+          page++;
+        }
+
+        // Téléchargement du PDF
+        const fileName = `${titre.replace(/[^a-zA-Z0-9\u00C0-\u017E ]/g,"_")}_${new Date().toLocaleDateString("fr-FR").replace(/\//g,"-")}.pdf`;
+        pdf.save(fileName);
+
+        document.body.removeChild(container);
+        showToast("PDF téléchargé avec succès ✓", "success");
+      }).catch(err => {
+        document.body.removeChild(container);
+        showToast("Erreur export PDF : " + err.message, "error");
+      });
+    }, 300);
   }
 
   // ── Utilitaires ──
@@ -474,7 +591,7 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text-primar
           </div>
           <button class="btn-generate btn-blue" onclick="genRapportMembres()">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
-            Générer & Imprimer
+            Générer & Télécharger PDF
           </button>
         </div>
       </div>
@@ -506,7 +623,7 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text-primar
           </div>
           <button class="btn-generate btn-green" onclick="genRapportCotisations()">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
-            Générer & Imprimer
+            Générer & Télécharger PDF
           </button>
         </div>
       </div>
@@ -536,7 +653,7 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text-primar
           </div>
           <button class="btn-generate btn-orange" onclick="genRapportPaiements()">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
-            Générer & Imprimer
+            Générer & Télécharger PDF
           </button>
         </div>
       </div>
@@ -577,7 +694,7 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text-primar
           </div>
           <button class="btn-generate btn-red" onclick="genRapportImpayés()">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
-            Générer & Imprimer
+            Générer & Télécharger PDF
           </button>
         </div>
       </div>
